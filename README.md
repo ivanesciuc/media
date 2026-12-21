@@ -5,7 +5,8 @@ team: a free web page that takes an interpreted sermon (speaker and interpreter 
 in Portuguese, English or Spanish), keeps only the language you choose, reframes it, captions it
 in one of the Dunamis styles and hands back an MP4 ready to post.
 
-Live: https://ivanesciuc.github.io/midianita/
+Live: https://ivanesciuc.github.io/media/ (GitHub Pages serves this repo's `main` branch as it
+is, so a push to `main` is a release).
 
 Everything runs in the visitor's browser. The video is never uploaded anywhere: there is no
 server, no account and no cost to the person using it or to whoever hosts the page.
@@ -58,8 +59,15 @@ python3 -m http.server 8000   # then http://localhost:8000/
 
 The fonts (WOFF2), the grades (33³ LUTs in `assets/luts/`), the colours and caption styles in
 `js/brand-data.js` and the link preview `assets/og.png` are generated from the Dunamis brand kit
-by the scripts in `tools/` of the studio repository, where this page is developed. The published
-site holds only their output. The page itself is drawn in the kit's `sage_forest` palette
+by the scripts in `tools/`. They read the brand kit from the studio repo (the one with `brand/`
+and the video-editor skill), so run them with its path after changing the brand:
+
+```bash
+STUDIO=/path/to/studio python3 tools/build_assets.py   # fonts, LUTs, brand-data.js, tokens.css
+STUDIO=/path/to/studio python3 tools/build_og.py       # assets/og.png
+```
+
+The page itself is drawn in the kit's `sage_forest` palette
 (`css/tokens.css`), with Inter Tight for headings and controls and Literata for reading text.
 
 ## Credits and licences
