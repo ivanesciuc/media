@@ -35,7 +35,27 @@ export const COLORS = {
  "midnight": "#030D29",
  "midnight_blue": "#010940",
  "stage_navy": "#050E17",
- "bright_blue": "#1F3BFF"
+ "bright_blue": "#1F3BFF",
+ "sage_paper": "#F2F5F0",
+ "sage_card": "#FBFCFA",
+ "sage_mist": "#E1F3E8",
+ "sage_line": "#D5DDD7",
+ "forest_ink": "#0F241D",
+ "forest_muted": "#55645D",
+ "moss": "#00775A",
+ "moss_dark": "#006A50",
+ "emerald": "#079A70",
+ "jade": "#1CB082",
+ "mint_glow": "#61CFA2",
+ "mint": "#B5EFCA",
+ "spring": "#7FE0B4",
+ "deep_forest": "#01533F",
+ "on_deep": "#EEF6F0",
+ "on_deep_muted": "#B9D8C9",
+ "clay": "#B8613D",
+ "clay_dark": "#9A4A2A",
+ "clay_mist": "#F6E9E2",
+ "clay_line": "#ECD3C6"
 };
 export const FONT_ROLES = {
  "condensed_caption": {

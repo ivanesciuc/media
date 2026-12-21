@@ -59,7 +59,8 @@ python3 -m http.server 8000   # then http://localhost:8000/
 The fonts (WOFF2), the grades (33³ LUTs in `assets/luts/`), the colours and caption styles in
 `js/brand-data.js` and the link preview `assets/og.png` are generated from the Dunamis brand kit
 by the scripts in `tools/` of the studio repository, where this page is developed. The published
-site holds only their output.
+site holds only their output. The page itself is drawn in the kit's `sage_forest` palette
+(`css/tokens.css`), with Inter Tight for headings and controls and Literata for reading text.
 
 ## Credits and licences
 
@@ -69,5 +70,6 @@ site holds only their output.
 - Audio: [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm) (MIT wrapper, vendored in
   `vendor/ffmpeg/`; the core bundles FFmpeg, LGPL/GPL).
 - Video: [mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0).
-- Fonts: SIL Open Font License, texts in `assets/fonts/LICENSES/`.
+- Fonts: Inter Tight and Literata (page), Anton, Archivo, DM Serif Display, Playfair Display and
+  Poppins (captions), all under the SIL Open Font License, texts in `assets/fonts/LICENSES/`.
 - Made by [@thedunamismovement](https://instagram.com/thedunamismovement).

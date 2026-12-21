@@ -81,9 +81,12 @@ function rail() {
     class: i === S.step ? 'now' : i <= S.max ? 'done' : '',
     onclick: () => { if (i <= S.max && i !== S.step) go(i); },
   }, el('b', {}, String(i + 1).padStart(2, '0')), name)));
-  // on a phone the rail scrolls sideways: keep the current step in view
-  const n = r.querySelector('.now');
-  if (n && r.scrollWidth > r.clientWidth) r.scrollLeft = n.offsetLeft - (r.clientWidth - n.offsetWidth) / 2;
+  // the sticky bar and each step's kicker say where you are
+  const names = t('steps'), n = names.length, i = S.step;
+  const k = () => [t('stepK', { i: i + 1, n }) + ' · ', el('b', {}, names[i])];
+  $('#where').replaceChildren(...(i ? k() : []));
+  document.querySelectorAll('.step [data-k]').forEach(e => e.replaceChildren(...k()));
+  $('#prog').style.transform = `scaleX(${i / (n - 1)})`;
 }
 
 function go(i) {
@@ -313,6 +316,7 @@ async function renderStyles() {
     return { st, cv, card };
   });
   $('#styles').replaceChildren(...cards.map(c => c.card));
+  $('#styles').classList.toggle('wide', W > H);
   const st = styleById(S.style);
   $('#sideWrap').hidden = !(st && ['stack', 'build'].includes(st.captions?.engine));
   $('#styleNext').hidden = !st;
@@ -425,7 +429,7 @@ function renderReview() {
   player?.pause();
   player = video;
   const pl = el('div', { class: 'player' }, video, el('div', { class: 'win' }, hot, head),
-    el('div', { class: 'tc' }, el('span', {}, mmss(a)), el('button', { class: 'btn ghost', style: 'min-height:30px;padding:0 10px;font-size:11px', onclick: play }, '↺ ' + t('replay')), el('span', {}, mmss(b))));
+    el('div', { class: 'tc' }, el('span', {}, mmss(a)), el('button', { class: 'btn sm', onclick: play }, '↺ ' + t('replay')), el('span', {}, mmss(b))));
   const counter = el('div', { class: 'k' }, el('span', {}, t('of', { i: S.reviewAt + 1, n: items.length })), el('span', {}, mmss(it.s)));
   let q;
   if (it.kind === 'lang') {
@@ -575,6 +579,8 @@ async function make() {
 // ------------------------------------------------------------------------------- wiring
 
 function wire() {
+  // the step name in the top bar only once the rail has scrolled away
+  new IntersectionObserver(([e]) => document.body.classList.toggle('past-rail', !e.isIntersecting), { rootMargin: '-60px 0px 0px 0px' }).observe($('#rail'));
   document.querySelectorAll('.ui-lang button').forEach(b => b.addEventListener('click', () => {
     S.ui = b.dataset.ui; localStorage.setItem('te.ui', S.ui); t = makeT(S.ui); applyTexts();
   }));
