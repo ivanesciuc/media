@@ -1,0 +1,133 @@
+// ffmpeg.wasm: reads the user's file in place (WORKERFS, no copy), pulls the 16 kHz audio for
+// Whisper, and masters the cut audio (voice cleanup, -14 LUFS, AAC) for the final file.
+import { FFmpeg } from '../vendor/ffmpeg/index.js';
+
+const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/';
+let ff = null, loading = null, mounted = null, logs = [];
+
+async function fetchURL(url, type, onProgress) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`download failed: ${url}`);
+  const total = +res.headers.get('content-length') || 0;
+  const reader = res.body.getReader();
+  const parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    got += value.length;
+    onProgress?.(got, total);
+  }
+  return URL.createObjectURL(new Blob(parts, { type }));
+}
+
+export function ffmpegLoad(onProgress) {
+  loading ??= (async () => {
+    const f = new FFmpeg();
+    f.on('log', ({ message }) => { logs.push(message); if (logs.length > 400) logs.splice(0, 200); });
+    const [coreURL, wasmURL] = await Promise.all([
+      fetchURL(CORE + 'ffmpeg-core.js', 'text/javascript'),
+      fetchURL(CORE + 'ffmpeg-core.wasm', 'application/wasm', onProgress),
+    ]);
+    await f.load({ coreURL, wasmURL });
+    ff = f;
+    return f;
+  })();
+  return loading;
+}
+
+async function run(args, onTime) {
+  logs = [];
+  const h = onTime ? ({ time }) => onTime(time / 1e6) : null;
+  if (h) ff.on('progress', h);
+  const code = await ff.exec(args);
+  if (h) ff.off('progress', h);
+  if (code !== 0) throw new Error('ffmpeg: ' + logs.slice(-6).join(' | '));
+  return logs.join('\n');
+}
+
+/** Makes `file` readable by ffmpeg without copying it into memory. Returns its path. */
+export async function mount(file) {
+  await ffmpegLoad();
+  if (mounted?.file === file) return mounted.path;
+  if (mounted) { try { await ff.unmount('/in'); } catch (e) { /* not mounted */ } }
+  try { await ff.createDir('/in'); } catch (e) { /* exists */ }
+  await ff.mount('WORKERFS', { files: [file] }, '/in');
+  mounted = { file, path: '/in/' + file.name };
+  return mounted.path;
+}
+
+/** Mono 16 kHz float audio of the whole file (what Whisper listens to). */
+export async function audio16k(file, onTime) {
+  const path = await mount(file);
+  await run(['-hide_banner', '-i', path, '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 'f32le', '/a16.raw'], onTime);
+  const data = await ff.readFile('/a16.raw');
+  await ff.deleteFile('/a16.raw');
+  return new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4);
+}
+
+export const VOICE = 'highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-3,equalizer=f=3200:t=q:w=1.0:g=3,'
+  + 'highshelf=f=8000:g=1.5,agate=threshold=0.025:ratio=1.8:range=0.5:attack=5:release=220:knee=4';
+
+/**
+ * The output soundtrack: every kept segment cut sample-exact (to match the frame-aligned video),
+ * 12 ms fades at each join so cuts don't click, the voice chain, then two-pass loudnorm to -14 LUFS
+ * and AAC 192k. `segs` = [{s, e}] in source seconds. Returns the .m4a bytes.
+ */
+export async function masterAudio(file, segs, { voice = true, lufs = -14, onProgress } = {}) {
+  const path = await mount(file);
+  const total = segs.reduce((a, g) => a + (g.e - g.s), 0);
+  const parts = [];
+  const B = 48;
+  let doneT = 0;
+  // batches keep the filter graph small; each batch decodes only its own stretch of the source
+  for (let i = 0, k = 0; i < segs.length; i += B, k++) {
+    const batch = segs.slice(i, i + B);
+    const t0 = Math.max(0, batch[0].s - 1);
+    const t1 = batch.at(-1).e + 1;
+    const g = [`[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=${batch.length}${batch.map((_, j) => `[i${j}]`).join('')}`];
+    batch.forEach((sg, j) => {
+      const a = sg.s - t0, d = sg.e - sg.s;
+      const f = Math.min(0.012, d / 4);
+      g.push(`[i${j}]atrim=start_sample=${Math.round(a * 48000)}:end_sample=${Math.round((a + d) * 48000)},asetpts=PTS-STARTPTS,`
+        + `afade=t=in:d=${f.toFixed(4)},afade=t=out:st=${(d - f).toFixed(4)}:d=${f.toFixed(4)}[o${j}]`);
+    });
+    g.push(`${batch.map((_, j) => `[o${j}]`).join('')}concat=n=${batch.length}:v=0:a=1[out]`);
+    const name = `/part${k}.wav`;
+    await run(['-hide_banner', '-ss', t0.toFixed(3), '-t', (t1 - t0).toFixed(3), '-i', path, '-filter_complex', g.join(';'),
+      '-map', '[out]', '-c:a', 'pcm_f32le', name], t => onProgress?.(0.5 * Math.min(1, (doneT + t) / total)));
+    doneT += batch.reduce((a, sg) => a + sg.e - sg.s, 0);
+    parts.push(name);
+  }
+  let src = parts[0];
+  if (parts.length > 1) {
+    await ff.writeFile('/parts.txt', parts.map(p => `file '${p}'`).join('\n'));
+    await run(['-hide_banner', '-f', 'concat', '-safe', '0', '-i', '/parts.txt', '-c', 'copy', '/cut.wav']);
+    for (const p of parts) await ff.deleteFile(p);
+    src = '/cut.wav';
+  }
+  const chain = voice ? VOICE + ',' : '';
+  const base = `loudnorm=I=${lufs}:TP=-1.5:LRA=11`;
+  const log = await run(['-hide_banner', '-nostats', '-i', src, '-af', `${chain}${base}:print_format=json`, '-f', 'null', '-'],
+    t => onProgress?.(0.5 + 0.25 * Math.min(1, t / total)));
+  let ln = base;
+  try {
+    const j = JSON.parse(log.slice(log.lastIndexOf('{'), log.lastIndexOf('}') + 1));
+    ln = `${base}:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset}:linear=true`;
+  } catch (e) { /* fall back to one-pass loudnorm */ }
+  await run(['-hide_banner', '-i', src, '-af', `${chain}${ln},aresample=48000`, '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '/master.m4a'],
+    t => onProgress?.(0.75 + 0.25 * Math.min(1, t / total)));
+  const out = await ff.readFile('/master.m4a');
+  await ff.deleteFile('/master.m4a');
+  await ff.deleteFile(src);
+  return out;
+}
+
+/** True when the file has an audio stream ffmpeg can read. */
+export async function hasAudio(file) {
+  const path = await mount(file);
+  logs = [];
+  await ff.exec(['-hide_banner', '-i', path]);
+  return /Stream #\d+:\d+.*Audio:/.test(logs.join('\n'));
+}
