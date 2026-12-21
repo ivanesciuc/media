@@ -1,6 +1,6 @@
 # Midianita
 
-**Um idioma. Um corte.** A *midianita* is whoever runs the church's media team, and this is
+**Hey Media Team, que language quieres?** A *midianita* is whoever runs the church's media team, and this is
 their tool: a free web page that takes an interpreted sermon (speaker and interpreter taking turns
 in Portuguese, English or Spanish), keeps only the language you choose, reframes it, captions it
 in one of the Dunamis styles and hands back an MP4 ready to post.

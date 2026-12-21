@@ -5,7 +5,7 @@ export const STR = {
     tag: 'Corte por idioma',
     stepK: 'Passo {i} de {n}',
     steps: ['Vídeo', 'Idioma', 'Formato', 'Estilo', 'Revisão', 'Pronto'],
-    h1: ['Um idioma.', 'Um corte.'],
+    h1: ['Hey Media Team,', 'que language quieres?'], // the same playful mix in every language
     lead: 'Envie a pregação com tradução. A gente tira o outro idioma, legenda e devolve pronta para postar.',
     pick: 'Escolher vídeo',
     drop: 'ou arraste o arquivo aqui',
@@ -76,7 +76,7 @@ export const STR = {
     tag: 'Cut by language',
     stepK: 'Step {i} of {n}',
     steps: ['Video', 'Language', 'Format', 'Style', 'Review', 'Done'],
-    h1: ['One language.', 'One cut.'],
+    h1: ['Hey Media Team,', 'que language quieres?'], // the same playful mix in every language
     lead: 'Upload an interpreted sermon. We remove the other language, caption it and hand it back ready to post.',
     pick: 'Choose video',
     drop: 'or drop the file here',
@@ -147,7 +147,7 @@ export const STR = {
     tag: 'Corte por idioma',
     stepK: 'Paso {i} de {n}',
     steps: ['Video', 'Idioma', 'Formato', 'Estilo', 'Revisión', 'Listo'],
-    h1: ['Un idioma.', 'Un corte.'],
+    h1: ['Hey Media Team,', 'que language quieres?'], // the same playful mix in every language
     lead: 'Sube la prédica con traducción. Quitamos el otro idioma, la subtitulamos y te la devolvemos lista para publicar.',
     pick: 'Elegir video',
     drop: 'o arrastra el archivo aquí',
