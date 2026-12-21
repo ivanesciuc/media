@@ -1,7 +1,7 @@
 // Interface text in Portuguese, English and Spanish. {x} placeholders are filled by t().
 export const STR = {
   pt: {
-    title: 'Midianita',
+    title: 'Media',
     tag: 'Corte por idioma',
     stepK: 'Passo {i} de {n}',
     steps: ['Vídeo', 'Idioma', 'Formato', 'Estilo', 'Revisão', 'Pronto'],
@@ -72,7 +72,7 @@ export const STR = {
     footer: 'Feito por @thedunamismovement · Whisper + ffmpeg, direto no navegador',
   },
   en: {
-    title: 'Midianita',
+    title: 'Media',
     tag: 'Cut by language',
     stepK: 'Step {i} of {n}',
     steps: ['Video', 'Language', 'Format', 'Style', 'Review', 'Done'],
@@ -143,7 +143,7 @@ export const STR = {
     footer: 'Made by @thedunamismovement · Whisper + ffmpeg, right in your browser',
   },
   es: {
-    title: 'Midianita',
+    title: 'Media',
     tag: 'Corte por idioma',
     stepK: 'Paso {i} de {n}',
     steps: ['Video', 'Idioma', 'Formato', 'Estilo', 'Revisión', 'Listo'],
