@@ -23,7 +23,8 @@ async function fetchURL(url, type, onProgress) {
 }
 
 export function ffmpegLoad(onProgress) {
-  loading ??= (async () => {
+  if (loading) return loading;
+  loading = (async () => {
     const f = new FFmpeg();
     f.on('log', ({ message }) => { logs.push(message); if (logs.length > 400) logs.splice(0, 200); });
     const [coreURL, wasmURL] = await Promise.all([
@@ -34,6 +35,8 @@ export function ffmpegLoad(onProgress) {
     ff = f;
     return f;
   })();
+  // a failed download (the page starts it early) is tried again on the next call
+  loading.catch(() => { loading = null; });
   return loading;
 }
 

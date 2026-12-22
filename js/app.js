@@ -1,10 +1,13 @@
-// Page controller: upload -> language -> format -> review -> export.
-// The analysis (audio, language of each piece, word timings) runs in the background from the moment
-// a file is chosen, so by the time the user has picked the language and the format most of it is done.
-// The output is the video cut down to one language, with the voice cleaned up: no captions, no grade.
+// Page controller: upload -> languages -> live text -> format -> export.
+// The analysis runs in the background (the speech model starts loading as soon as the page opens):
+// the audio is split into pieces while the user says which languages the video has; the language
+// of each piece is then found among those, and the kept language is transcribed window by window.
+// Its text shows up live on the text step, with what Whisper was unsure about in red for the user
+// to settle while the rest is still being heard. The output is the video cut down to one
+// language, with the voice cleaned up.
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, buildBlocks, refineBlocks, timeline, reviewItems } from './analyze.js';
+import { calibrate, buildBlocks, refineBlocks, timeline, weakGroups } from './analyze.js';
 import { ffmpegLoad, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode } from './render.js';
 
@@ -22,15 +25,18 @@ const el = (tag, attrs = {}, ...kids) => {
 const mmss = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`; };
 const human = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`);
 const pct = f => `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
-const MB = { precise: { webgpu: 322, wasm: 249 }, fast: { webgpu: 110, wasm: 77 } };
+const MB = { webgpu: 322, wasm: 249 };
 const LANGS = ['pt', 'en', 'es'];
+const WEAK = 0.4; // words Whisper gave less probability than this are shown as doubts
+const SURE = 0.85; // a piece in doubt whose words all came out this sure is in the kept language
 
 const S = {
-  ui: pickLang(), step: 0, max: 0, quality: 'precise', device: 'wasm',
-  file: null, src: null, url: null, fps: 30, thumbs: [],
-  pieces: null, db: null, duration: 0, probs: null, cal: null,
+  ui: pickLang(), step: 0, max: 0, device: 'wasm',
+  file: null, src: null, url: null, fps: 30, thumbs: [], clip: null,
+  pieces: null, db: null, duration: 0, prepared: false,
+  spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
-  langDec: {}, review: null, reviewAt: 0, f16: false,
+  langDec: {}, auto: {}, fixes: {}, doubts: [], f16: false,
   fmt: '9x16', fit: 'fill', pan: 0.5,
   res: 1080, voice: true, out: null,
 };
@@ -45,11 +51,16 @@ worker.onmessage = ({ data: m }) => {
   else if (m.type === 'model') { S.device = m.device; S.dl = 1; S.modelReady = true; status(S.stKey, S.stF); }
   else if (m.type === 'progress') status(m.stage, m.f);
   else if (m.type === 'words') onWords(m);
+  else if (m.type === 'probs') onProbs(m);
+  else if (m.type === 'alts') onAlts(m);
   else if (m.type === 'error') fail(new Error(m.message), m.req);
   for (let i = waits.length - 1; i >= 0; i--) {
     const w = waits[i];
-    if (m.type === 'error' && w.req === m.req) { w.rej(new Error(m.message)); waits.splice(i, 1); }
-    else if (w.type === m.type && (w.id == null || w.id === m.id)) { w.res(m); waits.splice(i, 1); }
+    const mine = w.id != null ? w.id === m.id : w.req === m.req;
+    if ((m.type === 'error' || m.type === 'cancelled') && mine) {
+      w.rej(Object.assign(new Error(m.message || m.type), { code: m.type === 'cancelled' ? 'cancelled' : 'worker-error' }));
+      waits.splice(i, 1);
+    } else if (w.type === m.type && (w.id == null || w.id === m.id)) { w.res(m); waits.splice(i, 1); }
   }
 };
 // the worker itself stopped (on a phone, most likely out of memory): say so instead of waiting forever
@@ -66,6 +77,7 @@ const ask = (msg, until, transfer) => new Promise((res, rej) => {
   waits.push({ type: until, id: msg.id, req: msg.type, res, rej });
   worker.postMessage(msg, transfer || []);
 });
+const cancel = id => { if (id) worker.postMessage({ type: 'cancel', id }); };
 let jobs = 0;
 
 // ------------------------------------------------------------------------------- texts
@@ -75,11 +87,12 @@ function applyTexts() {
   document.querySelectorAll('[data-t]').forEach(e => { e.textContent = t(e.dataset.t); });
   document.querySelectorAll('.ui-lang button').forEach(b => b.classList.toggle('on', b.dataset.ui === S.ui));
   $('#notes').replaceChildren(...t('notes').map(n => el('li', {}, n)));
-  $('#modeHint').textContent = t('modeHint', { mb: MB[S.quality][S.f16 ? 'webgpu' : 'wasm'] });
+  $('#modeHint').textContent = t('modeHint', { mb: MB[S.f16 ? 'webgpu' : 'wasm'] });
   rail();
+  closePop();
   if (S.step >= 1) renderLangs();
-  if (S.step >= 2) renderFormats();
-  if (S.step === 3) renderReview();
+  if (S.step === 2) renderLive();
+  if (S.step >= 3) renderFormats();
   if (S.step === 4) renderSummary();
   status(S.stKey, S.stF);
 }
@@ -101,11 +114,12 @@ function rail() {
 function go(i) {
   S.step = i;
   S.max = Math.max(S.max, i);
+  closePop();
   document.querySelectorAll('.step').forEach(s => { s.hidden = +s.dataset.step !== i; });
   rail();
   if (i === 1) renderLangs();
-  if (i === 2) renderFormats();
-  if (i === 3) renderReview();
+  if (i === 2) renderLive();
+  if (i === 3) renderFormats();
   if (i === 4) renderSummary();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -114,9 +128,11 @@ let hideTimer = 0;
 function status(key, f) {
   S.stKey = key; S.stF = f;
   const box = $('#status');
-  if (!key) { box.hidden = true; return; }
+  const downloading = S.dl != null && S.dl < 1;
+  if (S.step === 2) liveMeta();
+  if (!key && !downloading) { box.hidden = true; return; }
   // while the speech model downloads, that is the news
-  if (S.dl != null && S.dl < 1 && key !== 'ready' && key !== 'waitLang') { key = 'model'; f = S.dl; }
+  if (downloading && key !== 'ready' && key !== 'waitLang' && key !== 'waitLangs') { key = 'model'; f = S.dl; }
   // downloaded (or cached) but still starting up: on a phone this can take a while
   else if (key === 'lid' && !S.modelReady) { key = 'modelInit'; f = null; }
   box.hidden = false;
@@ -157,6 +173,9 @@ async function onFile(file) {
   if (!S.src.hasAudio) { fail(Object.assign(new Error('no audio'), { code: 'noaudio' })); return; }
   S.url = URL.createObjectURL(file);
   S.fps = outFps(S.src.fps);
+  // one small player for the doubts: it plays the moment in question
+  S.clip = el('video', { class: 'clipv', playsinline: true, preload: 'auto', src: S.url });
+  S.clip.addEventListener('timeupdate', () => { if (S.clip.currentTime >= S.clipEnd) S.clip.pause(); });
   $('#filecard').replaceChildren(
     el('span', {}, el('b', {}, file.name)),
     el('span', {}, mmss(S.src.duration)),
@@ -165,14 +184,14 @@ async function onFile(file) {
   go(1);
   // a few frames for the format previews, spread over the video
   grabFrames(S.src, [0.15, 0.35, 0.55, 0.75].map(f => f * S.src.duration), 960)
-    .then(f => { S.thumbs = f.filter(Boolean); if (S.step === 2) renderFormats(); })
+    .then(f => { S.thumbs = f.filter(Boolean); if (S.step === 3) renderFormats(); })
     .catch(e => console.warn('thumbs', e));
   analyze().catch(e => { status(null); fail(e, 'analyze'); });
 }
 
+/** Everything that needs no answer from the user: the audio, split into pieces. */
 async function analyze() {
   status('ffmpeg', 0);
-  worker.postMessage({ type: 'load', quality: S.quality, device: 'auto' });
   await ffmpegLoad((got, total) => status('ffmpeg', total ? got / total : 0));
   status('audio', 0);
   const a16 = await audio16k(S.file, s => status('audio', s / S.src.duration));
@@ -180,68 +199,394 @@ async function analyze() {
   const P = await ask({ type: 'audio', audio: a16 }, 'pieces', [a16.buffer]);
   S.pieces = P.pieces;
   S.db = new Float32Array(P.db);
-  status('lid', 0);
-  const L = await ask({ type: 'lid', quality: S.quality, device: 'auto', langs: LANGS }, 'lid');
-  S.probs = L.probs;
-  S.cal = calibrate(S.pieces, S.probs, LANGS);
+  S.prepared = true;
+  if (S.langs) findLangs();
+  else status('waitLangs');
+}
+
+/** The language of each piece, among the ones the user said the video has. */
+async function findLangs() {
+  const langs = S.langs.slice(), id = ++jobs;
+  cancel(S.lidJob);
+  S.lidJob = id; S.lidLangs = langs; S.cal = null; S.probs = null;
   if (S.step === 1) renderLangs();
-  if (S.keep) transcribe();
+  let probs;
+  if (langs.length === 1) probs = S.pieces.map(() => ({ [langs[0]]: 1 }));
+  else {
+    status('lid', 0);
+    try { probs = (await ask({ type: 'lid', id, device: 'auto', langs }, 'lid')).probs; } catch (e) { return; }
+  }
+  if (S.lidJob !== id) return;
+  S.probs = probs;
+  S.cal = calibrate(S.pieces, probs, langs, { given: true });
+  if (S.step === 1) renderLangs();
+  if (S.step === 2) liveMeta();
+  if (S.keep && langs.includes(S.keep)) transcribe();
   else status('waitLang');
 }
 
-// ------------------------------------------------------------------------------- 02 language
+// ------------------------------------------------------------------------------- 02 languages
 
+/** Two questions on one step: which languages the video has, then which one stays. */
 function renderLangs() {
-  const share = S.cal?.time || S.cal?.share || {};
-  const present = S.cal?.langs || [];
-  $('#langs').replaceChildren(...LANGS.map(l => el('button', {
-    class: `lang${S.keep === l ? ' on' : ''}${S.cal && !present.includes(l) ? ' absent' : ''}`,
-    onclick: () => pickKeep(l),
-  }, el('span', { class: 'code' }, l.toUpperCase()), el('span', { class: 'nm' }, t('lang.' + l)),
-  el('span', {}, el('div', { class: 'meter' }, el('i', { style: `width:${pct(share[l] || 0)}` })),
-    el('div', { class: 'pct' }, S.cal ? t('share', { p: Math.round((share[l] || 0) * 100) }) : '')))));
-  const n = $('#langNotice');
-  n.hidden = true;
-  if (S.cal && S.keep) {
-    if (!present.includes(S.keep)) { n.textContent = t('notFound', { lang: t('lang.' + S.keep) }); n.hidden = false; }
-    else if (present.length === 1) { n.textContent = t('single', { lang: t('lang.' + S.keep) }); n.hidden = false; }
+  const second = !!S.langs;
+  $('#q1').hidden = second;
+  $('#q2').hidden = !second;
+  if (!second) {
+    $('#spoken').replaceChildren(...LANGS.map(l => {
+      const on = S.spoken.includes(l);
+      return el('button', { class: `lang pick${on ? ' on' : ''}`, 'aria-pressed': String(on), onclick: () => toggleSpoken(l) },
+        el('span', { class: 'code' }, l.toUpperCase()), el('span', { class: 'nm' }, t('lang.' + l)), el('span', { class: 'tick', 'aria-hidden': 'true' }));
+    }));
+    $('#langsNext').disabled = !S.spoken.length;
+    return;
   }
+  $('#chosen').replaceChildren(t('inVideo') + ' ', el('b', {}, S.langs.map(l => t('lang.' + l)).join(' · ')), ' ',
+    el('button', { class: 'linkbtn', onclick: editLangs }, t('change')));
+  const share = S.cal?.time || {};
+  $('#langs').replaceChildren(...S.langs.map(l => el('button', { class: `lang${S.keep === l ? ' on' : ''}`, onclick: () => pickKeep(l) },
+    el('span', { class: 'code' }, l.toUpperCase()), el('span', { class: 'nm' }, t('lang.' + l)),
+    el('span', {}, el('div', { class: `meter${S.cal ? '' : ' busy'}` }, el('i', { style: `width:${S.cal ? pct(share[l] || 0) : '0%'}` })),
+      el('div', { class: 'pct' }, S.cal ? t('share', { p: Math.round((share[l] || 0) * 100) }) : t('measuring'))))));
+}
+
+function toggleSpoken(l) {
+  S.spoken = S.spoken.includes(l) ? S.spoken.filter(x => x !== l) : [...S.spoken, l];
+  renderLangs();
+}
+
+function editLangs() {
+  S.spoken = S.langs.slice();
+  S.langs = null;
+  renderLangs();
+}
+
+function confirmLangs() {
+  if (!S.spoken.length) return;
+  const langs = LANGS.filter(l => S.spoken.includes(l));
+  const same = S.lidLangs && S.lidLangs.join() === langs.join();
+  S.langs = langs;
+  if (!same) {
+    cancel(S.lidJob); cancel(S.tjob);
+    S.lidJob = S.tjob = null; S.cal = null; S.lidLangs = null;
+    if (S.keep && !langs.includes(S.keep)) S.keep = null;
+    resetText();
+    if (S.prepared) findLangs();
+  }
+  renderLangs();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  // one language: nothing to choose, nothing to cut
+  if (langs.length === 1) pickKeep(langs[0]);
 }
 
 function pickKeep(l) {
   const changed = S.keep !== l;
   S.keep = l;
   renderLangs();
-  if (S.cal && !S.cal.langs.includes(l)) return;
-  if (changed) { S.words = []; S.asrDone = false; S.review = null; S.reviewAt = 0; S.langDec = {}; }
-  if (S.cal && changed) transcribe();
+  if (changed) { resetText(); if (S.cal) transcribe(); }
   setTimeout(() => go(2), 250);
 }
 
 // ------------------------------------------------------------------------------- transcription
 
-/** Keep flags per piece: the user's decision, else the detected language. */
-const keepFlags = (withUnsure = false) => S.pieces.map((p, i) => S.langDec[i] ?? (S.cal.items[i].lang === S.keep || (withUnsure && S.cal.items[i].unsure)));
+/** Keep flags per piece: the user's decision, else what the transcript settled, else the detected language. */
+const keepFlags = (withUnsure = false) => S.pieces.map((p, i) => S.langDec[i] ?? S.auto[i]
+  ?? (S.cal.items[i].lang === S.keep || (withUnsure && S.cal.items[i].unsure)));
+
+function resetText() {
+  cancel(S.tjob);
+  S.tjob = null; S.words = []; S.asrDone = false; S.wordsLang = null; S.asrK = 0; S.asrN = 0;
+  S.langDec = {}; S.auto = {}; S.fixes = {};
+  resetLive();
+}
 
 async function transcribe() {
+  cancel(S.tjob);
   const lang = S.keep, id = ++jobs;
-  S.job = id; S.wordsLang = lang; S.words = []; S.asrDone = false; S.asrK = 0; S.asrN = 0;
-  const blocks = buildBlocks(S.pieces, keepFlags(true), { duration: S.duration });
+  S.tjob = id; S.wordsLang = lang; S.words = []; S.asrDone = false; S.asrK = 0; S.asrN = 0;
+  S.auto = {};
+  S.tflags = keepFlags(true);
+  S.tblocks = buildBlocks(S.pieces, S.tflags, { duration: S.duration });
+  // pieces whose language is itself in doubt get one question for the whole piece
+  S.unsure = S.pieces.map((p, i) => S.tflags[i] && S.cal.langs.length > 1 && !!S.cal.items[i].unsure);
+  S.skip = S.pieces.filter((p, i) => S.unsure[i]).map(p => [p.s, p.e]);
+  resetLive();
   status('asr', 0);
-  await ask({ type: 'transcribe', id, quality: S.quality, device: 'auto', lang, blocks: blocks.map(b => ({ s: b.s, e: b.e })) }, 'transcribed');
-  if (S.job !== id) return;
+  try {
+    await ask({ type: 'transcribe', id, device: 'auto', lang, thr: WEAK, skip: S.skip, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) }, 'transcribed');
+  } catch (e) { return; }
+  if (S.tjob !== id) return;
   S.asrDone = true;
-  S.review = reviewItems(S.pieces, S.cal);
   status('ready');
+  moveCaret();
+  if (S.step === 2) liveMeta();
   if (S.step === 4) renderSummary();
-  if (S.step === 3) renderReview();
+}
+
+// ------------------------------------------------------------------------------- 03 live text
+
+const L = { paras: [], langEl: new Map(), wordEl: [], winTo: [], caret: null };
+
+function resetLive() {
+  closePop();
+  S.doubts = [];
+  L.paras = []; L.langEl = new Map(); L.wordEl = []; L.winTo = [];
+  L.caret = el('span', { class: 'caret', 'aria-hidden': 'true' });
+  $('#live').replaceChildren(el('div', { class: 'live-empty', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')));
+  liveMeta();
+}
+
+function renderLive() {
+  $('#textHint').textContent = t('textHint', { lang: t('lang.' + (S.keep || 'pt')) });
+  liveMeta();
+}
+
+const openDoubts = () => S.doubts.filter(d => (d.kind === 'word' ? d.fixed == null : S.langDec[d.piece] == null)).length;
+
+/** The line above the text: what Whisper is doing, and how many doubts are open. */
+function liveMeta() {
+  const box = $('#liveBar');
+  if (!box) return;
+  let state;
+  // before the first words: the same news as the status pill (the model may still be on its way)
+  if (!S.cal) {
+    state = S.dl != null && S.dl < 1 ? t('st.model', { p: pct(S.dl) })
+      : S.stKey === 'lid' && !S.modelReady ? t('st.modelInit')
+        : S.stKey === 'lid' && S.stF != null ? t('st.lid', { p: pct(S.stF) }) : t('liveWait');
+  }
+  else if (!S.asrDone) state = t('liveOn', { i: S.asrK + 1 > S.asrN && S.asrN ? S.asrN : S.asrK + 1, n: S.asrN || '…' });
+  else state = t('liveDone');
+  const n = openDoubts();
+  box.replaceChildren(...[
+    el('span', { class: `state${S.asrDone ? ' done' : ''}` }, state),
+    S.doubts.length || S.asrDone ? el('span', { class: `count${n ? '' : ' none'}` }, n ? t(n === 1 ? 'doubt1' : 'doubtN', { n }) : t('noDoubts')) : null,
+  ].filter(Boolean));
+}
+
+/** The piece a word belongs to: the one in its block it overlaps most. */
+function pieceOf(w) {
+  const ps = S.tblocks[w.b]?.pieces || S.pieces.map((p, i) => i);
+  let best = ps[0], ov = -Infinity;
+  for (const i of ps) {
+    const p = S.pieces[i];
+    const o = Math.min(w.e, p.e) - Math.max(w.s, p.s);
+    if (o > ov) { ov = o; best = i; }
+  }
+  return best;
+}
+const blockOf = pi => S.tblocks.findIndex(b => b.pieces.includes(pi));
+
+/** One paragraph per kept stretch, with its time in the margin. Blocks arrive in order. */
+function para(b) {
+  if (!L.paras[b]) {
+    $('#live .live-empty')?.remove();
+    L.paras[b] = el('p', { class: 'para' }, el('span', { class: 'tc' }, mmss(S.tblocks[b].s).slice(0, 5)));
+    $('#live').append(L.paras[b]);
+  }
+  return L.paras[b];
+}
+
+const appendInline = (host, node) => {
+  const last = host.lastChild;
+  if (last && !(last.classList && (last.classList.contains('tc') || last.classList.contains('caret')))) host.append(' ');
+  host.append(node);
+};
+
+/** The span holding a piece whose language is in doubt: it turns red (one question for the whole
+ *  piece) once its words are scored, unless Whisper was sure of them. */
+function pieceSpan(pi, host) {
+  let d = L.langEl.get(pi);
+  if (!d) {
+    d = el('span', { class: 'piece' });
+    appendInline(host, d);
+    L.langEl.set(pi, d);
+  }
+  return d;
+}
+
+/** Settles the pieces in doubt that the scored words can answer, and marks the rest red. */
+function settlePieces(to) {
+  S.pieces.forEach((p, pi) => {
+    if (!S.unsure[pi] || p.s >= to || S.auto[pi] != null || L.langEl.get(pi)?._rec) return;
+    const ws = S.words.filter(w => w && w.piece === pi && w.p != null);
+    // nothing heard in the kept language: not that language
+    if (!ws.length) { S.auto[pi] = false; return; }
+    const mean = Math.exp(ws.reduce((a, w) => a + Math.log(Math.max(w.p, 1e-4)), 0) / ws.length);
+    if (ws.length >= 2 && mean >= SURE) { S.auto[pi] = true; return; }
+    const d = L.langEl.get(pi);
+    if (!d) return;
+    d.classList.add('doubt');
+    d.setAttribute('role', 'button');
+    d.tabIndex = 0;
+    d._rec = { kind: 'lang', piece: pi, el: d };
+    S.doubts.push(d._rec);
+  });
 }
 
 function onWords(m) {
-  if (m.id !== S.job) return;
-  S.words.push(...m.words);
+  if (m.id !== S.tjob) return;
   S.asrK = m.k + 1; S.asrN = m.n;
   status('asr', (m.k + 1) / m.n);
+  L.winTo[m.k] = m.to;
+  // the words come in one go per window; they are revealed one after the other, as if typed
+  const step = Math.min(45, 2800 / Math.max(1, m.words.length));
+  let delay = 0;
+  m.words.forEach((w, j) => {
+    const i = m.base + j;
+    S.words[i] = w;
+    w.piece = pieceOf(w);
+    const span = el('span', { class: 'w in', style: `animation-delay:${Math.round(delay)}ms` }, w.w);
+    delay += step;
+    L.wordEl[i] = span;
+    const host = para(w.b ?? blockOf(w.piece));
+    appendInline(S.unsure[w.piece] ? pieceSpan(w.piece, host) : host, span);
+  });
+  moveCaret();
+  liveMeta();
+  if (popRec) placePop(popRec.el);
+}
+
+function onProbs(m) {
+  if (m.id !== S.tjob) return;
+  m.p.forEach((p, j) => { if (S.words[m.base + j]) S.words[m.base + j].p = p; });
+  const ws = S.words.slice(m.base, m.base + m.p.length);
+  for (const g of weakGroups(ws, WEAK, S.skip)) wrapDoubt(m.base + g.from, m.base + g.to, m.base + g.wi);
+  settlePieces(L.winTo[m.k] ?? Infinity);
+  liveMeta();
+  if (popRec) placePop(popRec.el);
+}
+
+/** Marks words from..to as one doubt (red). */
+function wrapDoubt(from, to, wi) {
+  const first = L.wordEl[from], last = L.wordEl[to];
+  if (!first || !last || first.parentNode !== last.parentNode) return;
+  const d = el('span', { class: 'doubt word', role: 'button', tabindex: '0' });
+  first.before(d);
+  for (let n = first; n;) {
+    const next = n.nextSibling;
+    if (n.classList) { n.classList.remove('in'); n.style.animationDelay = ''; }
+    d.append(n);
+    if (n === last) break;
+    n = next;
+  }
+  d._rec = { kind: 'word', from, to, wi, heard: S.words.slice(from, to + 1).map(w => w.w).join(' '), alts: null, fixed: null, el: d };
+  S.doubts.push(d._rec);
+}
+
+/** A suggested spelling, without stray quotes, keeping the punctuation the heard word ended with. */
+function tidyAlt(alt, heard) {
+  let a = alt.trim().replace(/^["“”'«»(]+|["“”'«»)]+$/g, '');
+  const tail = (heard.match(/[.,!?;:…]+$/) || [''])[0];
+  if (tail && !/[.,!?;:…]$/.test(a)) a += tail;
+  return a;
+}
+
+function onAlts(m) {
+  if (m.id !== S.tjob) return;
+  const rec = S.doubts.find(d => d.kind === 'word' && d.from === m.from);
+  if (!rec) return;
+  // the whole doubtful stretch, with the least sure word swapped for each suggestion
+  const opts = [];
+  for (const alt of m.alts || []) {
+    const text = S.words.slice(rec.from, rec.to + 1).map((w, k) => (rec.from + k === m.wi ? tidyAlt(alt.text, w.w) : w.w)).join(' ').trim();
+    if (text && text !== rec.heard && !opts.includes(text)) opts.push(text);
+  }
+  rec.alts = opts;
+  if (popRec === rec) fillPop(rec);
+}
+
+function moveCaret() {
+  if (!L.caret) return;
+  if (S.asrDone || !S.tjob) { L.caret.remove(); return; }
+  const last = L.paras.filter(Boolean).at(-1);
+  if (last) last.append(L.caret);
+}
+
+// ---- the doubt pop-up: right above the red text, while Whisper carries on
+
+let popRec = null;
+
+function openPop(rec) {
+  popRec = rec;
+  fillPop(rec);
+  $('#pop').hidden = false;
+  placePop(rec.el);
+  playClip(rec);
+}
+
+function fillPop(rec) {
+  const pop = $('#pop');
+  const head = el('div', { class: 'pop-head' }, S.clip,
+    el('div', { class: 'pop-t' },
+      el('h4', {}, rec.kind === 'lang' ? t('langCard', { lang: t('lang.' + S.keep) }) : t('whichRight')),
+      el('button', { class: 'linkbtn', type: 'button', onclick: () => playClip(rec) }, '↺ ' + t('listen'))),
+    el('button', { class: 'x', type: 'button', 'aria-label': t('close'), onclick: closePop }, '×'));
+  let body;
+  if (rec.kind === 'lang') {
+    body = [el('div', { class: 'choices' },
+      el('button', { class: 'opt', type: 'button', onclick: () => resolveLang(rec, true) }, t('keep')),
+      el('button', { class: 'opt', type: 'button', onclick: () => resolveLang(rec, false) }, t('cut')))];
+  } else {
+    // the two likeliest readings: what Whisper heard, and its best other guess
+    const opts = [rec.heard, ...(rec.alts || []).slice(0, 1)];
+    const input = el('input', { value: rec.fixed ?? '', placeholder: t('typeIt'), spellcheck: 'true', autocomplete: 'off', enterkeyhint: 'done' });
+    body = [
+      el('div', { class: 'choices' }, opts.map(o => el('button', { class: `opt${(rec.fixed ?? null) === o ? ' on' : ''}`, type: 'button', onclick: () => resolveWord(rec, o) }, o)),
+        rec.alts ? null : el('span', { class: 'small looking' }, t('looking'))),
+      el('form', { class: 'fix', onsubmit: e => { e.preventDefault(); resolveWord(rec, input.value); } }, input, el('button', { class: 'btn primary sm', type: 'submit' }, 'OK')),
+    ];
+  }
+  pop.replaceChildren(head, ...body, el('i', { class: 'arrow', 'aria-hidden': 'true' }));
+}
+
+function placePop(anchor) {
+  const pop = $('#pop');
+  if (pop.hidden || !anchor.isConnected) return;
+  const r = anchor.getClientRects()[0] || anchor.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const pw = pop.offsetWidth, ph = pop.offsetHeight;
+  const left = Math.max(12, Math.min(vw - pw - 12, r.left + r.width / 2 - pw / 2));
+  const above = r.top - ph - 14 >= 70; // below the sticky top bar
+  pop.classList.toggle('below', !above);
+  pop.style.left = `${left + window.scrollX}px`;
+  pop.style.top = `${(above ? r.top - ph - 14 : r.bottom + 14) + window.scrollY}px`;
+  pop.style.setProperty('--ax', `${Math.max(18, Math.min(pw - 18, r.left + r.width / 2 - left))}px`);
+}
+
+function closePop() {
+  const pop = $('#pop');
+  if (pop) pop.hidden = true;
+  S.clip?.pause();
+  popRec = null;
+}
+
+function playClip(rec) {
+  const v = S.clip;
+  if (!v) return;
+  const [a, b] = rec.kind === 'lang' ? [S.pieces[rec.piece].s - 0.25, S.pieces[rec.piece].e + 0.25]
+    : [S.words[rec.from].s - 0.8, S.words[rec.to].e + 0.5];
+  S.clipEnd = Math.min(S.src.duration, b);
+  try { v.currentTime = Math.max(0, a); } catch (e) { /* not ready yet */ }
+  v.play().catch(() => {});
+}
+
+function resolveWord(rec, text) {
+  text = text.trim();
+  if (!text) return;
+  rec.fixed = text;
+  S.fixes[rec.from] = text;
+  rec.el.replaceChildren(text);
+  rec.el.classList.add('ok');
+  closePop();
+  liveMeta();
+}
+
+function resolveLang(rec, keep) {
+  S.langDec[rec.piece] = keep;
+  rec.el.classList.toggle('ok', keep);
+  rec.el.classList.toggle('cut', !keep);
+  closePop();
+  liveMeta();
 }
 
 // ------------------------------------------------------------------------------- the cut
@@ -261,7 +606,7 @@ const fmtObj = () => FORMATS.find(f => f.id === S.fmt);
 const ready = () => !!(S.cal && S.asrDone && S.wordsLang === S.keep);
 const frameOpt = () => ({ mode: S.fit, x: S.pan, y: 0.5 });
 
-// ------------------------------------------------------------------------------- 03 format
+// ------------------------------------------------------------------------------- 04 format
 
 function drawStill(canvas, img, W, H) {
   canvas.width = W; canvas.height = H;
@@ -289,49 +634,6 @@ function renderFormats() {
   if (img) drawStill($('#fmtPreview'), img, W, H);
   const o = outputSize(f, S.src.W, S.src.H, 1080);
   $('#fmtSize').textContent = `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${o.W}×${o.H}`;
-}
-
-// ------------------------------------------------------------------------------- 04 review
-
-const reviewList = () => S.review || [];
-
-let player = null;
-function renderReview() {
-  const box = $('#review');
-  if (!S.asrDone || !S.review) {
-    box.replaceChildren(el('div', { class: 'done-note wait' }, t('st.asr', { p: S.asrN ? `${S.asrK}/${S.asrN}` : '' })));
-    return;
-  }
-  const items = reviewList();
-  if (S.reviewAt >= items.length) {
-    box.replaceChildren(el('div', { class: 'done-note' }, t('nothing')));
-    player?.pause();
-    return;
-  }
-  const it = items[S.reviewAt];
-  const next = () => { S.reviewAt++; renderReview(); };
-  const video = el('video', { playsinline: true, preload: 'auto', src: S.url });
-  const hot = el('div', { class: 'hot' }), head = el('div', { class: 'head' });
-  const a = Math.max(0, it.s - 3), b = Math.min(S.src.duration, it.e + 3);
-  hot.style.left = pct((it.s - a) / (b - a)); hot.style.width = pct((it.e - it.s) / (b - a));
-  const play = () => { video.currentTime = a; video.play().catch(() => {}); };
-  video.addEventListener('loadedmetadata', play, { once: true });
-  video.addEventListener('timeupdate', () => {
-    head.style.left = pct((video.currentTime - a) / (b - a));
-    if (video.currentTime >= b) video.pause();
-  });
-  player?.pause();
-  player = video;
-  const pl = el('div', { class: 'player' }, video, el('div', { class: 'win' }, hot, head),
-    el('div', { class: 'tc' }, el('span', {}, mmss(a)), el('button', { class: 'btn sm', onclick: play }, '↺ ' + t('replay')), el('span', {}, mmss(b))));
-  const counter = el('div', { class: 'k' }, el('span', {}, t('of', { i: S.reviewAt + 1, n: items.length })), el('span', {}, mmss(it.s)));
-  const ws = S.words.filter(w => w.s < it.e && w.e > it.s).map(w => w.w).join(' ');
-  const q = el('div', { class: 'q' }, counter, el('h3', {}, t('langCard', { lang: t('lang.' + S.keep) })),
-    el('div', { class: 'ctx dim' }, ws ? `“${ws}”` : '…'),
-    el('div', { class: 'row' },
-      el('button', { class: 'btn primary', onclick: () => { S.langDec[it.i] = true; next(); } }, t('keep')),
-      el('button', { class: 'btn', onclick: () => { S.langDec[it.i] = false; next(); } }, t('cut'))));
-  box.replaceChildren(el('div', { class: `card${S.src.H > S.src.W * 1.1 ? ' tall' : ''}` }, pl, q));
 }
 
 // ------------------------------------------------------------------------------- 05 export
@@ -409,12 +711,16 @@ function wire() {
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); onFile(e.dataTransfer.files[0]); });
-  document.querySelectorAll('#quality button').forEach(b => b.addEventListener('click', () => {
-    if (S.file) return;
-    S.quality = b.dataset.q;
-    document.querySelectorAll('#quality button').forEach(x => x.classList.toggle('on', x === b));
-    applyTexts();
-  }));
+  $('#langsNext').addEventListener('click', confirmLangs);
+  // the doubts: a click (or Enter) on red text opens the pop-up above it
+  const live = $('#live');
+  const pick = e => { const d = e.target.closest('.doubt'); if (d?._rec) { e.preventDefault(); popRec === d._rec ? closePop() : openPop(d._rec); } };
+  live.addEventListener('click', pick);
+  live.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') pick(e); });
+  document.addEventListener('pointerdown', e => { if (popRec && !e.target.closest('#pop, .doubt')) closePop(); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && popRec) closePop(); });
+  addEventListener('resize', () => { if (popRec) placePop(popRec.el); });
+  $('#textNext').addEventListener('click', () => go(3));
   document.querySelectorAll('#fit button').forEach(b => b.addEventListener('click', () => { S.fit = b.dataset.fit; renderFormats(); }));
   $('#pan').addEventListener('input', e => {
     S.pan = +e.target.value;
@@ -423,8 +729,7 @@ function wire() {
     if (img) drawStill($('#fmtPreview'), img, W, H);
   });
   $('#pan').addEventListener('change', renderFormats);
-  $('#fmtNext').addEventListener('click', () => go(3));
-  $('#toExport').addEventListener('click', () => go(4));
+  $('#fmtNext').addEventListener('click', () => go(4));
   document.querySelectorAll('#res button').forEach(b => b.addEventListener('click', () => { S.res = +b.dataset.res; renderSummary(); }));
   $('#voice').addEventListener('change', e => { S.voice = e.target.checked; });
   $('#make').addEventListener('click', make);
@@ -437,4 +742,9 @@ go(0);
 // the speech model is bigger on WebGPU, which is only used when the GPU has fp16
 navigator.gpu?.requestAdapter().then(a => { S.f16 = !!a?.features.has('shader-f16'); applyTexts(); }).catch(() => {});
 if (!supported()) fail(Object.assign(new Error('browser'), { code: 'browser' }));
+else {
+  // start the downloads now: the model (once per browser) and ffmpeg are ready sooner that way
+  worker.postMessage({ type: 'load', device: 'auto' });
+  ffmpegLoad().catch(e => console.warn('ffmpeg', e));
+}
 window.__te = S; // for tests

@@ -13,23 +13,30 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 
 ## The flow
 
-1. **Video**: pick or drop a file. Analysis starts right away in the background.
-2. **Language**: which language stays (PT, EN or ES), with how much of the audio each one has.
-3. **Format**: 9:16, 4:5, 1:1, 3:4, 2:3, 4:3, 16:9, 21:9 or the original shape; fill (crop, with a
+1. **Video**: pick or drop a file. The speech model and ffmpeg start downloading as soon as the
+   page opens, and the audio is read as soon as the file is in.
+2. **Languages**: two questions. *Which languages are spoken in this video?* (any of PT, EN, ES:
+   the language of each piece is only looked for among these), then *Qual language te gustarías
+   to keep?*, with how much of the audio each one has. With one language there is nothing to cut.
+3. **Text**: the kept language's words appear while Whisper is still listening, one window
+   (about 28 s) at a time. What Whisper was unsure of is red; a tap opens a pop-up right above it
+   that plays the moment and offers the two likeliest readings plus a field to type the right one.
+   A whole piece whose language is in doubt asks keep or cut instead. Whisper does not wait for the
+   answers. Pieces it can settle itself are not asked: if the kept language's words came out sure
+   (two or more, geometric mean ≥ 0.85) the piece stays, and if none were heard it goes.
+4. **Format**: 9:16, 4:5, 1:1, 3:4, 2:3, 4:3, 16:9, 21:9 or the original shape; fill (crop, with a
    framing slider) or the whole picture over a blurred background.
-4. **Review**: only the pieces whose language was unclear. Each question plays the moment itself,
-   from 3 s before to 3 s after, with the words heard there, and asks keep or cut.
 5. **Done**: the MP4 (H.264 + AAC, 1080p or 720p). The audio is cut with short fades so the joins
    don't click, lightly cleaned up (rumble filter, a gentle EQ and noise gate; can be turned off)
-   and brought to -14 LUFS.
+   and brought to -14 LUFS. Unanswered doubts go by the detected language.
 
 ## How it works
 
 | part | does | runs on |
 |---|---|---|
 | `js/segment.js` | speech regions and short pieces from the audio energy | worker |
-| `js/asr-core.js` | Whisper (transformers.js): language of each piece, then the word timings of the kept language | worker (WebGPU when it has fp16, else wasm) |
-| `js/analyze.js` | calibrates the language scores on the video itself, builds the cut, finds the quiet point at each hand-off, picks what to review | page |
+| `js/asr-core.js` | Whisper small (transformers.js): language of each piece, the kept language's words with timings, how sure it was of each word, and its best other reading | worker (WebGPU when it has fp16, else wasm) |
+| `js/analyze.js` | calibrates the language scores on the video itself, groups the doubtful words, builds the cut, finds the quiet point at each hand-off | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
 | `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux | page |
@@ -38,8 +45,9 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 `coi.js` and `sw.js` add the cross-origin isolation headers GitHub Pages cannot send, so the
 speech model can use several threads (about twice as fast).
 
-The first visit downloads the speech model (about 250 MB for "high", 80 MB for "fast"; a bit more
-on WebGPU) and ffmpeg (about 32 MB). The browser keeps them, so later visits start at once.
+The first visit downloads the speech model (Whisper small, about 250 MB; 320 MB on WebGPU) and
+ffmpeg (about 32 MB). The browser keeps them, so later visits start at once. The smaller Whisper
+base was dropped: on interpreted sermons it put about twice as many pieces in the wrong language.
 
 **Browsers:** built and tested in Chrome on a computer (Edge and Brave use the same engine). Safari
 16.4+ and Firefox 130+ have the features it needs (WebCodecs, module workers) but have not

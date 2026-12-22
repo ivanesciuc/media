@@ -1,18 +1,16 @@
 // Whisper steps used by the page: language of each speech piece, transcription of the kept
-// language with word timings, and a confidence per word. `T` is the transformers.js module, so the
-// same code runs in the browser worker and in Node tests.
+// language with word timings, a confidence per word and other spellings for the doubtful ones.
+// `T` is the transformers.js module, so the same code runs in the browser worker and in Node tests.
 import { SR } from './segment.js';
 
-export const MODELS = {
-  fast: 'onnx-community/whisper-base_timestamped',
-  precise: 'onnx-community/whisper-small_timestamped',
-};
+// Whisper small: base mislabels about twice as many pieces on interpreted sermons
+export const MODEL = 'onnx-community/whisper-small_timestamped';
 export const LANGS = { pt: 'portuguese', en: 'english', es: 'spanish' };
 
-/** Loads Whisper for `quality` ('fast' | 'precise') on 'webgpu' or 'wasm'. On WebGPU the weights are
- *  half precision when the GPU supports it, else the 8-bit CPU build is used. */
-export async function loadWhisper(T, quality, device, onProgress, f16 = false) {
-  const id = MODELS[quality] || MODELS.precise;
+/** Loads Whisper on 'webgpu' or 'wasm'. On WebGPU the weights are half precision when the GPU
+ *  supports it, else the 8-bit CPU build is used. */
+export async function loadWhisper(T, device, onProgress, f16 = false) {
+  const id = MODEL;
   // 'webgpu32' (full precision on GPUs without f16) is only for tests: its download is twice as big
   const full = device === 'webgpu32';
   if (full) device = 'webgpu';
@@ -145,13 +143,119 @@ function toSource(map, t) {
   return { t: m.s + (m.p1 - m.p0), block: m.block };
 }
 
-/** Transcribes one packed window in `lang`, with word timings mapped back to the source. */
+/** Transcribes one packed window in `lang`, with word timings mapped back to the source and the
+ *  index of the block each word is in (`b`). Also returns the raw chunk texts, for `scoreWords`. */
 export async function transcribeWindow(W, win, lang) {
   const r = await W.asr(win.audio, { language: LANGS[lang], task: 'transcribe', return_timestamps: 'word' });
   const chunks = (r.chunks || []).filter(c => c.text && c.text.trim());
-  return chunks.map(c => {
+  const words = chunks.map(c => {
     const a = toSource(win.map, c.timestamp[0]);
     const b = toSource(win.map, c.timestamp[1] ?? c.timestamp[0] + 0.2);
-    return { w: c.text.trim(), s: a.t, e: Math.max(a.t + 0.05, b.block === a.block ? b.t : a.t + 0.3) };
+    return { w: c.text.trim(), s: a.t, e: Math.max(a.t + 0.05, b.block === a.block ? b.t : a.t + 0.3), b: a.block?.i };
   });
+  return { words, texts: chunks.map(c => c.text) };
+}
+
+const softmaxRow = (row) => {
+  let m = -Infinity;
+  for (let i = 0; i < row.length; i++) if (row[i] > m) m = row[i];
+  let s = 0;
+  for (let i = 0; i < row.length; i++) s += Math.exp(row[i] - m);
+  return { m, s };
+};
+
+/** Teacher-forced pass: the probability Whisper gave each token of its own transcript. Sets
+ *  `p` on each word (the lowest token probability inside it) and keeps the encoder states on the
+ *  returned ctx for `alternatives`; drop `ctx.hs` once they are done. */
+/** Whether a token holds a letter or a digit (and so is part of a word, not punctuation). */
+const WORDY = new Map();
+function wordy(tok, id) {
+  let v = WORDY.get(id);
+  if (v == null) WORDY.set(id, v = /[\p{L}\p{N}]/u.test(tok.decode([id])));
+  return v;
+}
+/** A spelling without case or punctuation, to tell real alternatives from the same word. */
+const bare = s => s.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+
+export async function scoreWords(W, audio, texts, words, lang) {
+  const { gc, tok, model, T } = W;
+  const init = [gc.decoder_start_token_id, gc.lang_to_id[`<|${lang}|>`], gc.task_to_id.transcribe, gc.no_timestamps_token_id];
+  const per = texts.map(t => tok.encode(t, { add_special_tokens: false }));
+  const seq = init.concat(...per).slice(0, 440);
+  const ctx = { audio, seq, spans: [], weak: [] };
+  if (!texts.length) return ctx;
+  const hs = ctx.hs = await encode(W, audio);
+  const out = await model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) });
+  const V = out.logits.dims[2];
+  const L = out.logits.data;
+  let pos = init.length;
+  per.forEach((ids, wi) => {
+    let pmin = 1, kmin = 0;
+    const start = pos;
+    for (let k = 0; k < ids.length && pos < seq.length; k++, pos++) {
+      // only the spelling counts: a full stop or a comma Whisper hesitated over is no doubt
+      if (!wordy(tok, ids[k])) continue;
+      const row = L.subarray((pos - 1) * V, pos * V);
+      const { m, s } = softmaxRow(row);
+      const p = Math.exp(row[ids[k]] - m) / s;
+      if (p < pmin) { pmin = p; kmin = k; }
+    }
+    ctx.spans[wi] = { start, ids, kmin };
+    if (words[wi]) words[wi].p = pmin;
+  });
+  return ctx;
+}
+
+/** Other spellings for word `wi`: the likeliest tokens at its weakest position, each completed
+ *  greedily to the end of the word. */
+export async function alternatives(W, ctx, wi, n = 3) {
+  const { gc, tok, model, T } = W;
+  const sp = ctx.spans[wi];
+  if (!sp) return [];
+  const hs = ctx.hs || (ctx.hs = await encode(W, ctx.audio));
+  const run = async seq => {
+    const out = await model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) });
+    const V = out.logits.dims[2];
+    return out.logits.data.subarray((seq.length - 1) * V, seq.length * V);
+  };
+  const prefix = ctx.seq.slice(0, sp.start + sp.kmin);
+  const row = await run(prefix);
+  const { m, s } = softmaxRow(row);
+  const cand = [], K = n + 5;
+  for (let i = 0; i < gc.eos_token_id; i++) {
+    if (i === sp.ids[sp.kmin]) continue;
+    const v = row[i];
+    if (cand.length < K || v > cand[cand.length - 1].v) {
+      cand.push({ i, v });
+      cand.sort((a, b) => b.v - a.v);
+      if (cand.length > K) cand.pop();
+    }
+  }
+  const own = bare(tok.decode(sp.ids));
+  const res = [];
+  for (const c of cand) {
+    const p = Math.exp(c.v - m) / s;
+    if (p < 0.03 || res.length >= n) break;
+    // a new word must not start with the alternative token when it is the word's first token
+    const first = tok.decode([c.i]);
+    if (sp.kmin === 0 && !/^\s/.test(first)) continue;
+    if (!wordy(tok, c.i)) continue; // punctuation is not another spelling
+    const ids = sp.ids.slice(0, sp.kmin).concat(c.i);
+    for (let step = 0; step < 5; step++) {
+      const r = await run(prefix.concat(ids.slice(sp.kmin)));
+      let best = 0, bv = -Infinity;
+      for (let i = 0; i < r.length; i++) if (r[i] > bv) { bv = r[i]; best = i; }
+      if (best >= gc.eos_token_id) break;
+      const piece = tok.decode([best]);
+      if (/^\s/.test(piece) || !/[\p{L}\p{N}]/u.test(piece)) {
+        if (/^[.,!?;:]/.test(piece)) ids.push(best);
+        break;
+      }
+      ids.push(best);
+    }
+    const text = tok.decode(ids).trim();
+    const key = bare(text);
+    if (key && key !== own && /[\p{L}]/u.test(text) && !res.some(r => bare(r.text) === key)) res.push({ text, p });
+  }
+  return res;
 }

@@ -77,29 +77,41 @@
       </div>
     </div>
     <div class="under">
-      <div class="mode">
-        <span class="flabel" data-t="mode"></span>
-        <div class="seg" id="quality">
-          <button data-q="precise" class="on" data-t="precise"></button><button data-q="fast" data-t="fast"></button>
-        </div>
-        <p class="small" id="modeHint"></p>
-      </div>
+      <p class="small" id="modeHint"></p>
       <ul class="notes" id="notes"></ul>
     </div>
   </section>
 
-  <!-- 02 language -->
+  <!-- 02 languages: which ones the video has, then which one stays -->
   <section class="step" data-step="1" hidden>
     <p class="k" data-k></p>
     <div class="filecard" id="filecard"></div>
-    <h2 class="big-h" data-t="keepQ"></h2>
-    <p class="lede" data-t="keepHint"></p>
-    <div class="langs" id="langs"></div>
-    <p class="notice" id="langNotice" hidden></p>
+    <div id="q1">
+      <h2 class="big-h" data-t="spokenQ"></h2>
+      <p class="lede" data-t="spokenHint"></p>
+      <div class="langs" id="spoken"></div>
+      <button class="btn primary" id="langsNext" data-t="next" disabled></button>
+    </div>
+    <div id="q2" hidden>
+      <p class="chosen" id="chosen"></p>
+      <h2 class="big-h" data-t="keepQ"></h2>
+      <p class="lede" data-t="keepHint"></p>
+      <div class="langs" id="langs"></div>
+    </div>
   </section>
 
-  <!-- 03 format -->
+  <!-- 03 live text -->
   <section class="step" data-step="2" hidden>
+    <p class="k" data-k></p>
+    <h2 class="big-h" data-t="textQ"></h2>
+    <p class="lede" id="textHint"></p>
+    <div class="livebar" id="liveBar" aria-live="polite"></div>
+    <div class="live" id="live"></div>
+    <button class="btn primary" id="textNext" data-t="next"></button>
+  </section>
+
+  <!-- 04 format -->
+  <section class="step" data-step="3" hidden>
     <p class="k" data-k></p>
     <h2 class="big-h" data-t="fmtQ"></h2>
     <div class="fmt-layout">
@@ -113,15 +125,6 @@
       </div>
       <div class="go"><button class="btn primary" id="fmtNext" data-t="next"></button></div>
     </div>
-  </section>
-
-  <!-- 04 review -->
-  <section class="step" data-step="3" hidden>
-    <p class="k" data-k></p>
-    <h2 class="big-h" data-t="reviewQ"></h2>
-    <p class="lede" data-t="reviewHint"></p>
-    <div class="review" id="review"></div>
-    <button class="btn primary" id="toExport" data-t="toExport"></button>
   </section>
 
   <!-- 05 export -->
@@ -148,6 +151,8 @@
 
   <p class="error" id="error" hidden></p>
 </main>
+
+<div class="pop" id="pop" role="dialog" hidden></div>
 
 <footer class="foot"><div class="wrap"><span data-t="footer"></span></div></footer>
 

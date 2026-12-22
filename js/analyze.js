@@ -5,22 +5,29 @@
 const logit = (a, b) => Math.log(Math.max(a, 1e-4) / Math.max(b, 1e-4));
 
 /**
- * Decides the language of each piece. Whisper scores are biased (with the masked encoder it leans
+ * Decides the language of each piece. With `opt.given`, `langs` are the languages the user said the
+ * video has; otherwise the ones that score enough are taken as present. Whisper scores are biased (with the masked encoder it leans
  * towards English), so with two languages the threshold between them is learned from the video
  * itself: a 2-means split of log(pA / pB). Pieces close to that threshold are marked `unsure`.
  * Returns {langs: [present languages, most spoken first], share (raw scores), time (share of the
  * speech time by label), items: [{lang, margin, unsure}]}.
  */
-export function calibrate(pieces, probs, langs = ['pt', 'en', 'es']) {
+export function calibrate(pieces, probs, langs = ['pt', 'en', 'es'], opt = {}) {
   const dur = pieces.map(p => Math.max(0.05, p.e - p.s));
   const tot = dur.reduce((a, b) => a + b, 0);
-  const share = Object.fromEntries(langs.map(l => [l, probs.reduce((s, p, i) => s + p[l] * dur[i], 0) / tot]));
-  // a language is present when it wins a fair share of the time, or wins outright somewhere
-  const wins = Object.fromEntries(langs.map(l => [l, 0]));
-  probs.forEach((p, i) => { const top = langs.reduce((a, b) => (p[b] > p[a] ? b : a)); wins[top] += dur[i]; });
-  let present = langs.filter(l => share[l] >= 0.12 || wins[l] / tot >= 0.12)
-    .sort((a, b) => share[b] - share[a]);
-  if (!present.length) present = [langs.reduce((a, b) => (share[b] > share[a] ? b : a))];
+  const share = Object.fromEntries(langs.map(l => [l, probs.reduce((s, p, i) => s + (p[l] ?? 0) * dur[i], 0) / tot]));
+  let present;
+  if (opt.given) {
+    // the user said which languages the video has: all of them are in it
+    present = [...langs].sort((a, b) => share[b] - share[a]);
+  } else {
+    // a language is present when it wins a fair share of the time, or wins outright somewhere
+    const wins = Object.fromEntries(langs.map(l => [l, 0]));
+    probs.forEach((p, i) => { const top = langs.reduce((a, b) => (p[b] > p[a] ? b : a)); wins[top] += dur[i]; });
+    present = langs.filter(l => share[l] >= 0.12 || wins[l] / tot >= 0.12)
+      .sort((a, b) => share[b] - share[a]);
+    if (!present.length) present = [langs.reduce((a, b) => (share[b] > share[a] ? b : a))];
+  }
 
   if (present.length === 1) {
     const time = Object.fromEntries(langs.map(l => [l, l === present[0] ? 1 : 0]));
@@ -141,12 +148,22 @@ export function timeline(blocks, fps = 30) {
 }
 
 /**
- * Pieces to ask the user about: the ones whose language is unsure. At most `max`, the least
- * certain ones, in time order.
+ * Words to show as doubts: runs of next-to-each-other words Whisper gave less than `thr`
+ * probability, in the same block, outside the `skip` ranges (pieces whose language is itself in
+ * doubt) and with at least one letter. `wi` is the least sure word of the run. Shared by the
+ * worker (which finds other spellings for them) and the page (which marks them).
  */
-export function reviewItems(pieces, calib, opt = {}) {
-  const max = opt.max ?? 12;
-  return calib.items.map((it, i) => ({ i, s: pieces[i].s, e: pieces[i].e, lang: it.lang, margin: it.margin }))
-    .filter(x => calib.items[x.i].unsure)
-    .sort((a, b) => a.margin - b.margin).slice(0, max).sort((a, b) => a.s - b.s);
+export function weakGroups(words, thr = 0.4, skip = []) {
+  const out = [];
+  const skipped = w => skip.some(([s, e]) => w.s < e && w.e > s);
+  words.forEach((w, i) => {
+    const weak = (w.p ?? 1) < thr && /\p{L}/u.test(w.w) && !skipped(w);
+    if (!weak) return;
+    const g = out.at(-1);
+    if (g && g.to === i - 1 && words[g.to].b === w.b) {
+      g.to = i;
+      if (w.p < g.p) { g.p = w.p; g.wi = i; }
+    } else out.push({ from: i, to: i, wi: i, p: w.p });
+  });
+  return out;
 }
