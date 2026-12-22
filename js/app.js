@@ -1,12 +1,12 @@
-// Page controller: upload -> language -> format -> style -> review -> export.
-// The analysis (audio, language of each piece, transcript) runs in the background from the moment a
-// file is chosen, so by the time the user has picked language, format and style most of it is done.
+// Page controller: upload -> language -> format -> review -> export.
+// The analysis (audio, language of each piece, word timings) runs in the background from the moment
+// a file is chosen, so by the time the user has picked the language and the format most of it is done.
+// The output is the video cut down to one language, with the voice cleaned up: no captions, no grade.
 import { pickLang, makeT } from './i18n.js';
-import { FORMATS, STYLES, styleById, outputSize, usesKeywords } from './styles.js';
-import { calibrate, buildBlocks, refineBlocks, timeline, placeWords, reviewItems } from './analyze.js';
+import { FORMATS, outputSize } from './formats.js';
+import { calibrate, buildBlocks, refineBlocks, timeline, reviewItems } from './analyze.js';
 import { ffmpegLoad, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode } from './render.js';
-import { layout, loadFonts, autoEmphasis, toSRT } from './captions.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -30,8 +30,8 @@ const S = {
   file: null, src: null, url: null, fps: 30, thumbs: [],
   pieces: null, db: null, duration: 0, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
-  fixes: {}, emph: {}, langDec: {}, seen: {}, review: null, reviewAt: 0, f16: false,
-  fmt: '9x16', fit: 'fill', pan: 0.5, style: null, side: 'right', sideAuto: true,
+  langDec: {}, review: null, reviewAt: 0, f16: false,
+  fmt: '9x16', fit: 'fill', pan: 0.5,
   res: 1080, voice: true, out: null,
 };
 let t = makeT(S.ui);
@@ -79,9 +79,8 @@ function applyTexts() {
   rail();
   if (S.step >= 1) renderLangs();
   if (S.step >= 2) renderFormats();
-  if (S.step >= 3) renderStyles();
-  if (S.step === 4) renderReview();
-  if (S.step === 5) renderSummary();
+  if (S.step === 3) renderReview();
+  if (S.step === 4) renderSummary();
   status(S.stKey, S.stF);
 }
 
@@ -106,9 +105,8 @@ function go(i) {
   rail();
   if (i === 1) renderLangs();
   if (i === 2) renderFormats();
-  if (i === 3) renderStyles();
-  if (i === 4) renderReview();
-  if (i === 5) renderSummary();
+  if (i === 3) renderReview();
+  if (i === 4) renderSummary();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -144,9 +142,9 @@ function fail(e, where) {
 
 // ------------------------------------------------------------------------------- 01 upload
 
-/** What the page cannot work without: WebCodecs to decode and encode, WebGL2 for the grade. */
+/** What the page cannot work without: WebCodecs to decode and encode, a worker for the speech model. */
 const supported = () => typeof VideoDecoder !== 'undefined' && typeof VideoEncoder !== 'undefined'
-  && typeof WebGL2RenderingContext !== 'undefined' && typeof Worker !== 'undefined';
+  && typeof Worker !== 'undefined';
 
 async function onFile(file) {
   if (!file) return;
@@ -165,7 +163,7 @@ async function onFile(file) {
     el('span', {}, `${S.src.W}×${S.src.H}`),
     el('span', {}, `${(file.size / 1048576).toFixed(0)} MB`));
   go(1);
-  // a few frames for the format and style previews, spread over the video
+  // a few frames for the format previews, spread over the video
   grabFrames(S.src, [0.15, 0.35, 0.55, 0.75].map(f => f * S.src.duration), 960)
     .then(f => { S.thumbs = f.filter(Boolean); if (S.step === 2) renderFormats(); })
     .catch(e => console.warn('thumbs', e));
@@ -215,7 +213,7 @@ function pickKeep(l) {
   S.keep = l;
   renderLangs();
   if (S.cal && !S.cal.langs.includes(l)) return;
-  if (changed) { S.words = []; S.asrDone = false; S.review = null; S.reviewAt = 0; S.langDec = {}; S.fixes = {}; S.emph = {}; S.seen = {}; }
+  if (changed) { S.words = []; S.asrDone = false; S.review = null; S.reviewAt = 0; S.langDec = {}; }
   if (S.cal && changed) transcribe();
   setTimeout(() => go(2), 250);
 }
@@ -233,20 +231,10 @@ async function transcribe() {
   await ask({ type: 'transcribe', id, quality: S.quality, device: 'auto', lang, blocks: blocks.map(b => ({ s: b.s, e: b.e })) }, 'transcribed');
   if (S.job !== id) return;
   S.asrDone = true;
-  // review list + spelling suggestions for the words in it
-  S.review = reviewItems(S.pieces, S.cal, S.words);
-  status('alts');
-  const ws = [];
-  for (const g of S.review.word) for (let i = g.from; i <= g.to; i++) ws.push({ win: S.words[i].win, wi: S.words[i].wi, i });
-  if (ws.length) {
-    const r = await ask({ type: 'alts', id, words: ws.map(({ win, wi }) => ({ win, wi })) }, 'alts');
-    if (S.job !== id) return;
-    r.out.forEach((o, k) => { S.words[ws[k].i].alts = o.alts; });
-  }
+  S.review = reviewItems(S.pieces, S.cal);
   status('ready');
-  if (S.step === 5) renderSummary();
-  if (S.step === 4) renderReview();
-  if (S.step === 3) renderStyles();
+  if (S.step === 4) renderSummary();
+  if (S.step === 3) renderReview();
 }
 
 function onWords(m) {
@@ -254,37 +242,30 @@ function onWords(m) {
   S.words.push(...m.words);
   S.asrK = m.k + 1; S.asrN = m.n;
   status('asr', (m.k + 1) / m.n);
-  if (S.step === 3 && m.k === 0) renderStyles();
 }
 
 // ------------------------------------------------------------------------------- the cut
 
-/** Output segments, words on the output timeline (with fixes and keywords) for the current state. */
+/** Output segments for the current state. The word timings move each hand-off to the other
+ *  language to the quietest moment between the two voices. */
 function cut() {
-  const flags = keepFlags(false);
-  const words = S.words.map((w, i) => ({ ...w, i, w: S.fixes[i] ?? w.w }));
-  const blocks = refineBlocks(buildBlocks(S.pieces, flags, { duration: S.duration }), words, S.db);
+  const blocks = refineBlocks(buildBlocks(S.pieces, keepFlags(false), { duration: S.duration }), S.words, S.db);
   const segs = timeline(blocks, S.fps);
-  const placed = placeWords(segs, words).filter(w => w.w.trim());
-  const manual = Object.keys(S.emph).length > 0;
-  if (manual) placed.forEach(w => { w.emph = !!S.emph[w.i]; });
-  else autoEmphasis(placed);
-  return { segs, words: placed, total: segs.reduce((a, g) => a + g.frames / S.fps, 0) };
+  return { segs, total: segs.reduce((a, g) => a + g.frames / S.fps, 0) };
 }
 
 const fmtObj = () => FORMATS.find(f => f.id === S.fmt);
 
-/** The cut needs the language map and the transcript of the chosen language; until both are in,
+/** The cut needs the language map and the word timings of the chosen language; until both are in,
  *  the export step waits instead of failing. */
 const ready = () => !!(S.cal && S.asrDone && S.wordsLang === S.keep);
 const frameOpt = () => ({ mode: S.fit, x: S.pan, y: 0.5 });
 
 // ------------------------------------------------------------------------------- 03 format
 
-async function drawStill(canvas, img, W, H, opts = {}) {
+function drawStill(canvas, img, W, H) {
   canvas.width = W; canvas.height = H;
-  const c = await still(img, { W, H, frame: frameOpt(), look: opts.look || { lut: null }, captions: opts.captions || null, t: opts.t || 0 });
-  canvas.getContext('2d').drawImage(c, 0, 0);
+  canvas.getContext('2d').drawImage(still(img, { W, H, frame: frameOpt() }), 0, 0);
 }
 
 function renderFormats() {
@@ -310,123 +291,17 @@ function renderFormats() {
   $('#fmtSize').textContent = `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${o.W}×${o.H}`;
 }
 
-// ------------------------------------------------------------------------------- 04 style
+// ------------------------------------------------------------------------------- 04 review
 
-/** The moment used for the samples: the first keyword, else the third word. */
-function sampleMoment(c) {
-  const ws = c.words;
-  const w = ws.find(x => x.emph) || ws[Math.min(2, ws.length - 1)];
-  if (!w) return null;
-  const tOut = w.s + 0.45;
-  const g = c.segs.find(g => tOut >= g.t0 && tOut < g.t0 + g.frames / S.fps) || c.segs[0];
-  return { tOut, tSrc: g.s + (tOut - g.t0) };
-}
-
-let styleJob = 0;
-async function renderStyles() {
-  const job = ++styleJob;
-  const f = fmtObj();
-  const { W, H } = outputSize(f, S.src.W, S.src.H, 360);
-  const cards = STYLES.map(st => {
-    const cv = el('canvas', { width: W, height: H });
-    const card = el('button', { class: `sty${S.style === st.id ? ' on' : ''}`, onclick: () => pickStyle(st.id) },
-      el('div', { class: 'pic' }, cv, el('div', { class: 'shimmer' })),
-      el('div', { class: 'meta' }, el('div', { class: 'nm' }, typeof st.name === 'string' ? st.name : st.name[S.ui]), el('div', { class: 'bl' }, st.blurb[S.ui])));
-    return { st, cv, card };
-  });
-  $('#styles').replaceChildren(...cards.map(c => c.card));
-  $('#styles').classList.toggle('wide', W > H);
-  const st = styleById(S.style);
-  $('#sideWrap').hidden = !(st && ['stack', 'build'].includes(st.captions?.engine));
-  $('#styleNext').hidden = !st;
-  document.querySelectorAll('#side button').forEach(b => b.classList.toggle('on', b.dataset.side === S.side));
-  if (!S.words.length) {
-    cards.forEach(c => c.card.querySelector('.meta .bl').textContent = t('waitWords'));
-    return;
-  }
-  await loadFonts();
-  const c = cut();
-  const m = sampleMoment(c);
-  if (!m || job !== styleJob) return;
-  const [img] = await grabFrames(S.src, [m.tSrc], 1280);
-  if (S.sideAuto) S.side = speakerSide(img) === 'left' ? 'right' : 'left';
-  for (const x of cards) {
-    if (job !== styleJob) return;
-    const caps = x.st.captions ? layout(c.words, x.st.captions, W, H, S.fps, { side: S.side }) : null;
-    await drawStill(x.cv, img, W, H, { look: x.st.look, captions: caps, t: m.tOut + 0.35 });
-    x.card.querySelector('.shimmer')?.remove();
-  }
-}
-
-/** Which half of the frame the speaker is in (skin-tone centroid of a small copy). */
-function speakerSide(img) {
-  const w = 96, h = Math.round(96 * img.height / img.width);
-  const c = new OffscreenCanvas(w, h), x = c.getContext('2d', { willReadFrequently: true });
-  const f = frameOpt();
-  const { W, H } = outputSize(fmtObj(), S.src.W, S.src.H, 96);
-  c.width = W; c.height = H;
-  const r = { mode: f.mode, x: f.x, y: 0.5 };
-  // reuse the compositor framing maths through a plain crop
-  const a = W / H;
-  let cw = img.width, ch = img.width / a;
-  if (ch > img.height) { ch = img.height; cw = img.height * a; }
-  x.drawImage(img, (img.width - cw) * r.x, (img.height - ch) * 0.5, cw, ch, 0, 0, W, H);
-  const d = x.getImageData(0, 0, W, H).data;
-  let sx = 0, n = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const R = d[i], G = d[i + 1], B = d[i + 2];
-    const cb = 128 - 0.1687 * R - 0.3313 * G + 0.5 * B, cr = 128 + 0.5 * R - 0.4187 * G - 0.0813 * B;
-    if (cb > 77 && cb < 127 && cr > 137 && cr < 173 && R > 60) { sx += (i / 4) % W; n++; }
-  }
-  return n > 20 && sx / n / W > 0.5 ? 'right' : 'left';
-}
-
-function pickStyle(id) {
-  S.style = id;
-  document.querySelectorAll('.sty').forEach((c, i) => c.classList.toggle('on', STYLES[i].id === id));
-  const st = styleById(id);
-  const sided = ['stack', 'build'].includes(st.captions?.engine);
-  $('#sideWrap').hidden = !sided;
-  $('#styleNext').hidden = false;
-  if (!sided) setTimeout(() => go(4), 250);
-}
-
-// ------------------------------------------------------------------------------- 05 review
-
-function reviewList() {
-  if (!S.review) return [];
-  const st = styleById(S.style);
-  const items = [...S.review.lang];
-  // word questions only matter when there are captions, and only inside what is kept
-  if (st?.captions) {
-    const flags = keepFlags(false);
-    for (const g of S.review.word) {
-      const w = S.words[g.from];
-      const pi = S.pieces.findIndex(p => w.s < p.e && w.e > p.s);
-      if (pi < 0 || flags[pi]) items.push(g);
-    }
-  }
-  return items;
-}
-
-/** A suggested spelling, without stray quotes, keeping the punctuation the heard word ended with. */
-function tidyAlt(alt, heard) {
-  let a = alt.trim().replace(/^["“”'«»(]+|["“”'«»)]+$/g, '');
-  const tail = (heard.match(/[.,!?;:…]+$/) || [''])[0];
-  if (tail && !/[.,!?;:…]$/.test(a)) a += tail;
-  return a;
-}
+const reviewList = () => S.review || [];
 
 let player = null;
 function renderReview() {
   const box = $('#review');
   if (!S.asrDone || !S.review) {
     box.replaceChildren(el('div', { class: 'done-note wait' }, t('st.asr', { p: S.asrN ? `${S.asrK}/${S.asrN}` : '' })));
-    $('#transcriptBox').hidden = true;
     return;
   }
-  $('#transcriptBox').hidden = !styleById(S.style)?.captions;
-  renderWords();
   const items = reviewList();
   if (S.reviewAt >= items.length) {
     box.replaceChildren(el('div', { class: 'done-note' }, t('nothing')));
@@ -450,86 +325,16 @@ function renderReview() {
   const pl = el('div', { class: 'player' }, video, el('div', { class: 'win' }, hot, head),
     el('div', { class: 'tc' }, el('span', {}, mmss(a)), el('button', { class: 'btn sm', onclick: play }, '↺ ' + t('replay')), el('span', {}, mmss(b))));
   const counter = el('div', { class: 'k' }, el('span', {}, t('of', { i: S.reviewAt + 1, n: items.length })), el('span', {}, mmss(it.s)));
-  let q;
-  if (it.kind === 'lang') {
-    const ws = S.words.filter(w => w.s < it.e && w.e > it.s).map(w => w.w).join(' ');
-    q = el('div', { class: 'q' }, counter, el('h3', {}, t('langCard', { lang: t('lang.' + S.keep) })),
-      el('div', { class: 'ctx dim' }, ws ? `“${ws}”` : '…'),
-      el('div', { class: 'row' },
-        el('button', { class: 'btn primary', onclick: () => { S.langDec[it.i] = true; next(); } }, t('keep')),
-        el('button', { class: 'btn', onclick: () => { S.langDec[it.i] = false; next(); } }, t('cut'))));
-  } else {
-    const seen = () => { for (let i = it.from; i <= it.to; i++) S.seen[i] = true; };
-    const before = S.words.slice(Math.max(0, it.from - 5), it.from).map((w, k) => S.fixes[it.from - 5 + k] ?? w.w).join(' ');
-    const after = S.words.slice(it.to + 1, it.to + 6).map((w, k) => S.fixes[it.to + 1 + k] ?? w.w).join(' ');
-    const cur = S.words.slice(it.from, it.to + 1).map((w, k) => S.fixes[it.from + k] ?? w.w).join(' ');
-    const input = el('input', { value: cur, spellcheck: 'true', autocomplete: 'off' });
-    const apply = text => {
-      const parts = text.trim().split(/\s+/);
-      for (let i = it.from; i <= it.to; i++) {
-        const k = i - it.from;
-        S.fixes[i] = k < parts.length ? (i === it.to ? parts.slice(k).join(' ') : parts[k]) : '';
-      }
-      seen();
-      next();
-    };
-    const alts = [];
-    for (let i = it.from; i <= it.to; i++) {
-      for (const alt of S.words[i].alts || []) {
-        const ws = S.words.slice(it.from, it.to + 1).map((w, k) => (it.from + k === i ? tidyAlt(alt.text, w.w) : S.fixes[it.from + k] ?? w.w));
-        const text = ws.join(' ').trim();
-        if (text && text !== cur) alts.push(text);
-      }
-    }
-    q = el('div', { class: 'q' }, counter, el('h3', {}, t('wordCard')),
-      el('div', { class: 'ctx' }, before ? before + ' ' : '', el('mark', {}, cur), after ? ' ' + after : ''),
-      alts.length ? el('div', { class: 'alts' }, [...new Set(alts)].slice(0, 4).map(x => el('button', { onclick: () => apply(x) }, x))) : null,
-      el('form', { class: 'fix', onsubmit: e => { e.preventDefault(); apply(input.value); } }, input, el('button', { class: 'btn primary', type: 'submit' }, t('confirm'))),
-      el('div', { class: 'row' }, el('button', { class: 'btn', onclick: () => { seen(); next(); } }, t('asIs')),
-        el('button', { class: 'btn ghost', onclick: () => { S.reviewAt = items.length; renderReview(); } }, t('skipAll'))));
-  }
+  const ws = S.words.filter(w => w.s < it.e && w.e > it.s).map(w => w.w).join(' ');
+  const q = el('div', { class: 'q' }, counter, el('h3', {}, t('langCard', { lang: t('lang.' + S.keep) })),
+    el('div', { class: 'ctx dim' }, ws ? `“${ws}”` : '…'),
+    el('div', { class: 'row' },
+      el('button', { class: 'btn primary', onclick: () => { S.langDec[it.i] = true; next(); } }, t('keep')),
+      el('button', { class: 'btn', onclick: () => { S.langDec[it.i] = false; next(); } }, t('cut'))));
   box.replaceChildren(el('div', { class: `card${S.src.H > S.src.W * 1.1 ? ' tall' : ''}` }, pl, q));
 }
 
-function renderWords() {
-  const c = cut();
-  const em = new Set(c.words.filter(w => w.emph).map(w => w.i));
-  const kw = usesKeywords(styleById(S.style) || {});
-  const kept = new Set(c.words.map(w => w.i));
-  $('#words').replaceChildren(...S.words.map((w, i) => {
-    if (!kept.has(i)) return null;
-    const text = S.fixes[i] ?? w.w;
-    if (!text) return null;
-    let timer = null;
-    const toggle = () => {
-      if (!kw) return;
-      if (!Object.keys(S.emph).length) em.forEach(j => { S.emph[j] = true; });
-      S.emph[i] = !em.has(i);
-      if (!S.emph[i]) delete S.emph[i];
-      if (!Object.keys(S.emph).length) S.emph[-1] = true; // "no keywords" is a choice too
-      renderWords();
-    };
-    const span = el('span', {
-      class: `${em.has(i) && kw ? 'em' : ''} ${(w.p ?? 1) < 0.45 && !S.seen[i] && S.fixes[i] == null ? 'weak' : ''} ${S.fixes[i] != null ? 'fixed' : ''}`,
-      title: mmss(w.s),
-      onpointerdown: () => { timer = setTimeout(() => { timer = 'long'; toggle(); }, 450); },
-      onpointerup: () => { if (timer !== 'long') clearTimeout(timer); },
-      ondblclick: e => { e.preventDefault(); toggle(); },
-      onclick: () => {
-        if (timer === 'long') { timer = null; return; }
-        const input = el('input', { value: text });
-        const done = () => { S.fixes[i] = input.value.trim(); renderWords(); };
-        input.addEventListener('keydown', e => { if (e.key === 'Enter') done(); if (e.key === 'Escape') renderWords(); });
-        input.addEventListener('blur', done);
-        span.replaceWith(input);
-        input.focus(); input.select();
-      },
-    }, text);
-    return span;
-  }));
-}
-
-// ------------------------------------------------------------------------------- 06 export
+// ------------------------------------------------------------------------------- 05 export
 
 function renderSummary() {
   const wait = !ready();
@@ -540,12 +345,10 @@ function renderSummary() {
   const c = cut();
   const f = fmtObj();
   const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
-  const st = styleById(S.style);
   $('#summary').replaceChildren(
     el('span', {}, el('b', {}, t('summary', { a: mmss(S.src.duration), b: mmss(c.total) }))),
     el('span', {}, t('lang.' + S.keep)),
-    el('span', {}, `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${W}×${H}`),
-    el('span', {}, typeof st.name === 'string' ? st.name : st.name[S.ui]));
+    el('span', {}, `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${W}×${H}`));
 }
 
 let busy = false;
@@ -564,26 +367,19 @@ async function make() {
     const f = fmtObj();
     const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
     if (!(await canEncode(W, H))) throw Object.assign(new Error('encode'), { code: 'encode' });
-    const st = styleById(S.style);
-    await loadFonts();
     show(0);
     const m4a = await masterAudio(S.file, c.segs, { voice: S.voice, onProgress: p => show(p * 0.08) });
-    const caps = st.captions ? layout(c.words, st.captions, W, H, S.fps, { side: S.side }) : null;
     const blob = await render({
-      src: S.src, segs: c.segs, W, H, fps: S.fps, frame: frameOpt(), look: st.look, captions: caps, m4a,
+      src: S.src, segs: c.segs, W, H, fps: S.fps, frame: frameOpt(), m4a,
       onProgress: p => show(0.08 + p.f * 0.92, '· ' + t('eta', { s: human(p.eta) })),
     });
     show(1);
     if (S.out) URL.revokeObjectURL(S.out);
     S.out = URL.createObjectURL(blob);
     const base = S.file.name.replace(/\.[^.]+$/, '');
-    const tag = `${S.keep.toUpperCase()}_${f.id}${st.captions ? '_' + st.id : ''}`;
     $('#outVideo').src = S.out;
     $('#dl').href = S.out;
-    $('#dl').download = `${base}_${tag}.mp4`;
-    const srt = st.captions || c.words.length ? toSRT(c.words, st.captions || { engine: 'phrase' }) : '';
-    $('#dlSrt').hidden = !srt;
-    if (srt) { $('#dlSrt').href = URL.createObjectURL(new Blob([srt], { type: 'text/plain' })); $('#dlSrt').download = `${base}_${S.keep.toUpperCase()}.srt`; }
+    $('#dl').download = `${base}_${S.keep.toUpperCase()}_${f.id}.mp4`;
     $('#result').hidden = false;
     $('#progress').hidden = true;
     // the download is the next thing to press now
@@ -628,11 +424,7 @@ function wire() {
   });
   $('#pan').addEventListener('change', renderFormats);
   $('#fmtNext').addEventListener('click', () => go(3));
-  document.querySelectorAll('#side button').forEach(b => b.addEventListener('click', () => {
-    S.side = b.dataset.side; S.sideAuto = false; renderStyles();
-  }));
-  $('#styleNext').addEventListener('click', () => go(4));
-  $('#toExport').addEventListener('click', () => go(5));
+  $('#toExport').addEventListener('click', () => go(4));
   document.querySelectorAll('#res button').forEach(b => b.addEventListener('click', () => { S.res = +b.dataset.res; renderSummary(); }));
   $('#voice').addEventListener('change', e => { S.voice = e.target.checked; });
   $('#make').addEventListener('click', make);

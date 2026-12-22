@@ -145,105 +145,13 @@ function toSource(map, t) {
   return { t: m.s + (m.p1 - m.p0), block: m.block };
 }
 
-/** Transcribes one packed window in `lang` with word timings mapped back to the source, and a
- *  probability per word (the lowest token probability inside the word). The returned `ctx` keeps
- *  what `alternatives` needs to suggest other spellings later. */
+/** Transcribes one packed window in `lang`, with word timings mapped back to the source. */
 export async function transcribeWindow(W, win, lang) {
   const r = await W.asr(win.audio, { language: LANGS[lang], task: 'transcribe', return_timestamps: 'word' });
   const chunks = (r.chunks || []).filter(c => c.text && c.text.trim());
-  const words = chunks.map(c => {
+  return chunks.map(c => {
     const a = toSource(win.map, c.timestamp[0]);
     const b = toSource(win.map, c.timestamp[1] ?? c.timestamp[0] + 0.2);
     return { w: c.text.trim(), s: a.t, e: Math.max(a.t + 0.05, b.block === a.block ? b.t : a.t + 0.3) };
   });
-  const ctx = await scoreWords(W, win.audio, chunks.map(c => c.text), words, lang);
-  return { words, ctx };
-}
-
-const softmaxRow = (row) => {
-  let m = -Infinity;
-  for (let i = 0; i < row.length; i++) if (row[i] > m) m = row[i];
-  let s = 0;
-  for (let i = 0; i < row.length; i++) s += Math.exp(row[i] - m);
-  return { m, s };
-};
-
-/** Teacher-forced pass: the probability Whisper gave each token of its own transcript. */
-export async function scoreWords(W, audio, texts, words, lang) {
-  const { gc, tok, model, T } = W;
-  const init = [gc.decoder_start_token_id, gc.lang_to_id[`<|${lang}|>`], gc.task_to_id.transcribe, gc.no_timestamps_token_id];
-  const per = texts.map(t => tok.encode(t, { add_special_tokens: false }));
-  const seq = init.concat(...per).slice(0, 440);
-  const ctx = { audio, seq, spans: [], weak: [] };
-  if (!texts.length) return ctx;
-  const hs = await encode(W, audio);
-  const out = await model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) });
-  const V = out.logits.dims[2];
-  const L = out.logits.data;
-  let pos = init.length;
-  per.forEach((ids, wi) => {
-    let pmin = 1, kmin = 0;
-    const start = pos;
-    for (let k = 0; k < ids.length && pos < seq.length; k++, pos++) {
-      const row = L.subarray((pos - 1) * V, pos * V);
-      const { m, s } = softmaxRow(row);
-      const p = Math.exp(row[ids[k]] - m) / s;
-      if (p < pmin) { pmin = p; kmin = k; }
-    }
-    ctx.spans[wi] = { start, ids, kmin };
-    if (words[wi]) words[wi].p = pmin;
-  });
-  return ctx;
-}
-
-/** Other spellings for word `wi`: the likeliest tokens at its weakest position, each completed
- *  greedily to the end of the word. */
-export async function alternatives(W, ctx, wi, n = 3) {
-  const { gc, tok, model, T } = W;
-  const sp = ctx.spans[wi];
-  if (!sp) return [];
-  const hs = ctx.hs || (ctx.hs = await encode(W, ctx.audio));
-  const run = async seq => {
-    const out = await model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) });
-    const V = out.logits.dims[2];
-    return out.logits.data.subarray((seq.length - 1) * V, seq.length * V);
-  };
-  const prefix = ctx.seq.slice(0, sp.start + sp.kmin);
-  const row = await run(prefix);
-  const { m, s } = softmaxRow(row);
-  const cand = [];
-  for (let i = 0; i < gc.eos_token_id; i++) {
-    if (i === sp.ids[sp.kmin]) continue;
-    const v = row[i];
-    if (cand.length < n + 2 || v > cand[cand.length - 1].v) {
-      cand.push({ i, v });
-      cand.sort((a, b) => b.v - a.v);
-      if (cand.length > n + 2) cand.pop();
-    }
-  }
-  const own = tok.decode(sp.ids).trim().toLowerCase();
-  const res = [];
-  for (const c of cand) {
-    const p = Math.exp(c.v - m) / s;
-    if (p < 0.03 || res.length >= n) break;
-    // a new word must not start with the alternative token when it is the word's first token
-    const first = tok.decode([c.i]);
-    if (sp.kmin === 0 && !/^\s/.test(first)) continue;
-    const ids = sp.ids.slice(0, sp.kmin).concat(c.i);
-    for (let step = 0; step < 5; step++) {
-      const r = await run(prefix.concat(ids.slice(sp.kmin)));
-      let best = 0, bv = -Infinity;
-      for (let i = 0; i < r.length; i++) if (r[i] > bv) { bv = r[i]; best = i; }
-      if (best >= gc.eos_token_id) break;
-      const piece = tok.decode([best]);
-      if (/^\s/.test(piece) || !/[\p{L}\p{N}]/u.test(piece)) {
-        if (/^[.,!?;:]/.test(piece)) ids.push(best);
-        break;
-      }
-      ids.push(best);
-    }
-    const text = tok.decode(ids).trim();
-    if (text && text.toLowerCase() !== own && /[\p{L}]/u.test(text) && !res.some(r => r.text.toLowerCase() === text.toLowerCase())) res.push({ text, p });
-  }
-  return res;
 }

@@ -59,12 +59,10 @@ export async function canEncode(W, H) {
 
 /**
  * Renders the cut. segs = [{s, e, frames, t0}] (source seconds, frame-aligned at fps);
- * frame = {mode, x, y, zoom}; look = compositor look; captions = Captions | null;
- * m4a = mastered audio bytes | null. Returns a Blob (video/mp4).
+ * frame = {mode, x, y, zoom}; m4a = mastered audio bytes | null. Returns a Blob (video/mp4).
  */
-export async function render({ src, segs, W, H, fps, frame, look, captions, m4a, onProgress, signal }) {
+export async function render({ src, segs, W, H, fps, frame, m4a, onProgress, signal }) {
   const comp = new Compositor(W, H);
-  await comp.setLook(look);
   const up = canvas(src.W, src.H);
   const uctx = up.getContext('2d', { alpha: false });
   const bitrate = Math.max(2.5e6, 8e6 * (W * H) / (1080 * 1920) * (fps / 30));
@@ -103,7 +101,6 @@ export async function render({ src, segs, W, H, fps, frame, look, captions, m4a,
     if (s) { s.draw(uctx, 0, 0, src.W, src.H); s.close(); }
     const t = i / fps;
     comp.frame(up, frame, src.W, src.H);
-    captions?.draw(comp.octx, t);
     await vsrc.add(t, 1 / fps);
     await pump(t + 0.5);
     i++;
@@ -117,11 +114,9 @@ export async function render({ src, segs, W, H, fps, frame, look, captions, m4a,
   return new Blob([output.target.buffer], { type: 'video/mp4' });
 }
 
-/** Draws one finished frame (for style samples and the format picker). */
-export async function still(img, { W, H, frame, look, captions, t = 0 }) {
+/** Draws one framed frame (for the format picker). */
+export function still(img, { W, H, frame }) {
   const comp = new Compositor(W, H);
-  await comp.setLook(look);
   comp.frame(img, frame, img.width, img.height);
-  captions?.draw(comp.octx, t);
   return comp.out;
 }

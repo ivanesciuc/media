@@ -140,40 +140,13 @@ export function timeline(blocks, fps = 30) {
   });
 }
 
-/** Source time -> output time (null when that moment was cut). */
-export function toOutput(segs, t) {
-  for (const g of segs) if (t >= g.s - 1e-6 && t <= g.e + 1e-6) return g.t0 + (t - g.s);
-  return null;
-}
-
-/** Words of the kept language placed on the output timeline. */
-export function placeWords(segs, words) {
-  const out = [];
-  for (const w of words) {
-    const g = segs.find(g => w.s < g.e && w.e > g.s);
-    if (!g) continue;
-    const s = Math.max(w.s, g.s), e = Math.min(w.e, g.e);
-    out.push({ ...w, src: w.s, s: g.t0 + (s - g.s), e: g.t0 + (e - g.s) });
-  }
-  return out;
-}
-
 /**
- * Things to ask the user: pieces whose language is unsure, then words Whisper was unsure about
- * (grouped when they are next to each other). At most `max` of each, the least certain first.
+ * Pieces to ask the user about: the ones whose language is unsure. At most `max`, the least
+ * certain ones, in time order.
  */
-export function reviewItems(pieces, calib, words, opt = {}) {
-  const max = opt.max ?? 12, pMin = opt.pMin ?? 0.45;
-  const lang = calib.items.map((it, i) => ({ kind: 'lang', i, s: pieces[i].s, e: pieces[i].e, lang: it.lang, margin: it.margin }))
-    .filter((x, i) => calib.items[i].unsure)
+export function reviewItems(pieces, calib, opt = {}) {
+  const max = opt.max ?? 12;
+  return calib.items.map((it, i) => ({ i, s: pieces[i].s, e: pieces[i].e, lang: it.lang, margin: it.margin }))
+    .filter(x => calib.items[x.i].unsure)
     .sort((a, b) => a.margin - b.margin).slice(0, max).sort((a, b) => a.s - b.s);
-  const groups = [];
-  words.forEach((w, i) => {
-    if ((w.p ?? 1) >= pMin) return;
-    const g = groups.at(-1);
-    if (g && g.to === i - 1) { g.to = i; g.p = Math.min(g.p, w.p); } else groups.push({ from: i, to: i, p: w.p });
-  });
-  const word = groups.sort((a, b) => a.p - b.p).slice(0, max).sort((a, b) => a.from - b.from)
-    .map(g => ({ kind: 'word', from: g.from, to: g.to, p: g.p, s: words[g.from].s, e: words[g.to].e }));
-  return { lang, word };
 }

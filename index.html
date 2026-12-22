@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Media · corte por idioma</title>
-<meta name="description" content="Corte vídeos traduzidos por idioma, com legenda, direto no navegador. Cut interpreted videos by language, with captions, right in your browser.">
+<meta name="description" content="Corte vídeos traduzidos por idioma, direto no navegador. Cut interpreted videos down to one language, right in your browser.">
 <meta name="theme-color" content="#F2F5F0">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <meta property="og:title" content="Media · corte por idioma">
-<meta property="og:description" content="Hey Media Team, qual language quieres? Envie a pregação traduzida e baixe só o idioma que você quer, legendado.">
+<meta property="og:description" content="Hey Media Team, qual language quieres? Envie a pregação traduzida e baixe só o idioma que você quer.">
 <meta property="og:image" content="https://ivanesciuc.github.io/media/assets/og.png">
 <meta property="og:url" content="https://ivanesciuc.github.io/media/">
 <meta property="og:type" content="website">
@@ -115,35 +115,17 @@
     </div>
   </section>
 
-  <!-- 04 style -->
+  <!-- 04 review -->
   <section class="step" data-step="3" hidden>
-    <p class="k" data-k></p>
-    <h2 class="big-h" data-t="styleQ"></h2>
-    <p class="lede" data-t="styleHint"></p>
-    <div class="styles" id="styles"></div>
-    <div class="side" id="sideWrap" hidden>
-      <span class="flabel" data-t="side"></span>
-      <div class="seg" id="side"><button data-side="left" data-t="left"></button><button data-side="right" class="on" data-t="right"></button></div>
-    </div>
-    <button class="btn primary" id="styleNext" data-t="next" hidden></button>
-  </section>
-
-  <!-- 05 review -->
-  <section class="step" data-step="4" hidden>
     <p class="k" data-k></p>
     <h2 class="big-h" data-t="reviewQ"></h2>
     <p class="lede" data-t="reviewHint"></p>
     <div class="review" id="review"></div>
-    <details class="transcript qa" id="transcriptBox">
-      <summary><span data-t="transcript"></span><i aria-hidden="true"></i></summary>
-      <p class="small" data-t="transcriptHint"></p>
-      <div class="words" id="words"></div>
-    </details>
     <button class="btn primary" id="toExport" data-t="toExport"></button>
   </section>
 
-  <!-- 06 export -->
-  <section class="step" data-step="5" hidden>
+  <!-- 05 export -->
+  <section class="step" data-step="4" hidden>
     <p class="k" data-k></p>
     <h2 class="big-h" data-t="exportQ"></h2>
     <div class="summary" id="summary"></div>
@@ -159,7 +141,6 @@
       <video id="outVideo" controls playsinline></video>
       <div class="actions">
         <a class="btn primary big" id="dl" download data-t="download"></a>
-        <a class="btn" id="dlSrt" download data-t="srt"></a>
         <button class="linkbtn" id="again" data-t="again"></button>
       </div>
     </div>

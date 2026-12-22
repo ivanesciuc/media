@@ -153,7 +153,7 @@ def main():
     tracked(d, (x0 - 5, 294), 'qual language quieres?', head, MINT, -.05)
     lead = font('Literata-latin.woff2', 27, axes=[24, 400])
     d.text((x0, 470), 'Envie a pregação traduzida e baixe só o idioma', font=lead, fill=ON_DEEP)
-    d.text((x0, 506), 'que você quer, legendado.', font=lead, fill=ON_DEEP)
+    d.text((x0, 506), 'que você quer.', font=lead, fill=ON_DEEP)
 
     # pill labels, bottom right
     pf = font('InterTight-SemiBold.ttf', 18)

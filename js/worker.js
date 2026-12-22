@@ -1,13 +1,13 @@
 // Speech worker: holds the 16 kHz audio and the Whisper model, and answers the page's requests
-// (find pieces + their language, transcribe the kept language, suggest spellings).
+// (find pieces + their language, transcribe the kept language).
 import * as T from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 import { speechRegions, splitPieces } from './segment.js';
-import { loadWhisper, lidPieces, packWindows, transcribeWindow, alternatives } from './asr-core.js';
+import { loadWhisper, lidPieces, packWindows, transcribeWindow } from './asr-core.js';
 
 T.env.allowLocalModels = false;
 T.env.useBrowserCache = true;
 
-let audio = null, seg = null, W = null, ctxs = [];
+let audio = null, seg = null, W = null;
 const post = (type, data = {}) => self.postMessage({ type, ...data });
 
 async function pickDevice(want) {
@@ -65,24 +65,13 @@ async function handle(m) {
       post('lid', { probs, seconds: (performance.now() - t0) / 1000 });
     } else if (m.type === 'transcribe') {
       await ensureModel(m.quality, m.device);
-      ctxs = [];
       const wins = packWindows(audio, m.blocks);
       const t0 = performance.now();
       for (let k = 0; k < wins.length; k++) {
-        const { words, ctx } = await transcribeWindow(W, wins[k], m.lang);
-        words.forEach((w, i) => { w.win = k; w.wi = i; });
-        ctxs.push(ctx);
+        const words = await transcribeWindow(W, wins[k], m.lang);
         post('words', { id: m.id, k, n: wins.length, words, seconds: (performance.now() - t0) / 1000 });
       }
       post('transcribed', { id: m.id, seconds: (performance.now() - t0) / 1000 });
-    } else if (m.type === 'alts') {
-      const out = [];
-      for (const { win, wi } of m.words) {
-        out.push({ win, wi, alts: ctxs[win] ? await alternatives(W, ctxs[win], wi) : [] });
-      }
-      // encoder states are only needed while suggestions are made
-      ctxs.forEach(c => { delete c.hs; });
-      post('alts', { id: m.id, out });
     }
   } catch (e) {
     post('error', { req: m.type, message: String(e?.message || e), stack: String(e?.stack || '') });
