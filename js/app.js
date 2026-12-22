@@ -42,7 +42,7 @@ const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'modu
 const waits = [];
 worker.onmessage = ({ data: m }) => {
   if (m.type === 'download') { S.dl = m.total ? m.loaded / m.total : 0; status(S.stKey, S.stF); }
-  else if (m.type === 'model') { S.device = m.device; S.dl = 1; status(S.stKey, S.stF); }
+  else if (m.type === 'model') { S.device = m.device; S.dl = 1; S.modelReady = true; status(S.stKey, S.stF); }
   else if (m.type === 'progress') status(m.stage, m.f);
   else if (m.type === 'words') onWords(m);
   else if (m.type === 'error') fail(new Error(m.message), m.req);
@@ -52,7 +52,17 @@ worker.onmessage = ({ data: m }) => {
     else if (w.type === m.type && (w.id == null || w.id === m.id)) { w.res(m); waits.splice(i, 1); }
   }
 };
+// the worker itself stopped (on a phone, most likely out of memory): say so instead of waiting forever
+let workerErr = null;
+worker.onerror = e => {
+  e.preventDefault?.();
+  const err = workerErr = Object.assign(new Error(e.message || 'worker'), { code: 'worker' });
+  waits.splice(0).forEach(w => w.rej(err));
+  status(null);
+  fail(err, 'worker');
+};
 const ask = (msg, until, transfer) => new Promise((res, rej) => {
+  if (workerErr) { rej(workerErr); return; }
   waits.push({ type: until, id: msg.id, req: msg.type, res, rej });
   worker.postMessage(msg, transfer || []);
 });
@@ -109,6 +119,8 @@ function status(key, f) {
   if (!key) { box.hidden = true; return; }
   // while the speech model downloads, that is the news
   if (S.dl != null && S.dl < 1 && key !== 'ready' && key !== 'waitLang') { key = 'model'; f = S.dl; }
+  // downloaded (or cached) but still starting up: on a phone this can take a while
+  else if (key === 'lid' && !S.modelReady) { key = 'modelInit'; f = null; }
   box.hidden = false;
   box.classList.toggle('ready', key === 'ready');
   $('#statusTxt').textContent = t('st.' + key, { p: f != null ? pct(f) : '' });
@@ -126,6 +138,8 @@ function fail(e, where) {
   const box = $('#error');
   box.textContent = msg;
   box.hidden = false;
+  // on a phone the message sits below the step; bring it into view
+  requestAnimationFrame(() => box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
 }
 
 // ------------------------------------------------------------------------------- 01 upload
@@ -155,7 +169,7 @@ async function onFile(file) {
   grabFrames(S.src, [0.15, 0.35, 0.55, 0.75].map(f => f * S.src.duration), 960)
     .then(f => { S.thumbs = f.filter(Boolean); if (S.step === 2) renderFormats(); })
     .catch(e => console.warn('thumbs', e));
-  analyze().catch(e => fail(e, 'analyze'));
+  analyze().catch(e => { status(null); fail(e, 'analyze'); });
 }
 
 async function analyze() {
@@ -230,6 +244,7 @@ async function transcribe() {
     r.out.forEach((o, k) => { S.words[ws[k].i].alts = o.alts; });
   }
   status('ready');
+  if (S.step === 5) renderSummary();
   if (S.step === 4) renderReview();
   if (S.step === 3) renderStyles();
 }
@@ -258,6 +273,10 @@ function cut() {
 }
 
 const fmtObj = () => FORMATS.find(f => f.id === S.fmt);
+
+/** The cut needs the language map and the transcript of the chosen language; until both are in,
+ *  the export step waits instead of failing. */
+const ready = () => !!(S.cal && S.asrDone && S.wordsLang === S.keep);
 const frameOpt = () => ({ mode: S.fit, x: S.pan, y: 0.5 });
 
 // ------------------------------------------------------------------------------- 03 format
@@ -402,7 +421,7 @@ let player = null;
 function renderReview() {
   const box = $('#review');
   if (!S.asrDone || !S.review) {
-    box.replaceChildren(el('div', { class: 'done-note' }, t('st.asr', { p: S.asrN ? `${S.asrK}/${S.asrN}` : '' })));
+    box.replaceChildren(el('div', { class: 'done-note wait' }, t('st.asr', { p: S.asrN ? `${S.asrK}/${S.asrN}` : '' })));
     $('#transcriptBox').hidden = true;
     return;
   }
@@ -513,6 +532,11 @@ function renderWords() {
 // ------------------------------------------------------------------------------- 06 export
 
 function renderSummary() {
+  const wait = !ready();
+  $('#waitMake').hidden = !wait;
+  $('#make').disabled = wait || busy;
+  document.querySelectorAll('#res button').forEach(b => b.classList.toggle('on', +b.dataset.res === S.res));
+  if (wait) { $('#summary').replaceChildren(); return; }
   const c = cut();
   const f = fmtObj();
   const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
@@ -522,12 +546,12 @@ function renderSummary() {
     el('span', {}, t('lang.' + S.keep)),
     el('span', {}, `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${W}×${H}`),
     el('span', {}, typeof st.name === 'string' ? st.name : st.name[S.ui]));
-  document.querySelectorAll('#res button').forEach(b => b.classList.toggle('on', +b.dataset.res === S.res));
 }
 
 let busy = false;
 async function make() {
   if (busy) return;
+  if (!ready()) { renderSummary(); return; }
   busy = true;
   $('#error').hidden = true;
   $('#make').disabled = true;

@@ -42,7 +42,11 @@ async function ensureModel(quality, want) {
 
 // one request at a time, in order (the model must not load twice)
 let chain = Promise.resolve();
-self.onmessage = ({ data: m }) => { chain = chain.then(() => handle(m)); };
+self.onmessage = ({ data: m }) => {
+  // splitting the audio into pieces needs no model, so it doesn't wait behind the model download
+  if (m.type === 'audio') { handle(m); return; }
+  chain = chain.then(() => handle(m));
+};
 
 async function handle(m) {
   try {
