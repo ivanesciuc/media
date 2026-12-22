@@ -80,4 +80,4 @@ The page itself is drawn in the kit's `sage_forest` palette
 - Video: [mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0).
 - Fonts: Inter Tight and Literata (page), Anton, Archivo, DM Serif Display, Playfair Display and
   Poppins (captions), all under the SIL Open Font License, texts in `assets/fonts/LICENSES/`.
-- Made by [@thedunamismovement](https://instagram.com/thedunamismovement).
+- Made by Matheus Ivanesciuc.

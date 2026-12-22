@@ -69,7 +69,7 @@ export const STR = {
       encode: 'Este navegador não consegue gerar MP4. Use o Chrome, o Edge ou o Safari atualizados.',
       generic: 'Algo deu errado: {m}',
     },
-    footer: 'Feito por @thedunamismovement · Whisper + ffmpeg, direto no navegador',
+    footer: 'Feito por Matheus Ivanesciuc · Livre de direitos autorais',
   },
   en: {
     title: 'Media',
@@ -140,7 +140,7 @@ export const STR = {
       encode: "This browser can't make MP4 files. Use an up-to-date Chrome, Edge or Safari.",
       generic: 'Something went wrong: {m}',
     },
-    footer: 'Made by @thedunamismovement · Whisper + ffmpeg, right in your browser',
+    footer: 'Made by Matheus Ivanesciuc · Free of Copyright',
   },
   es: {
     title: 'Media',
@@ -211,7 +211,7 @@ export const STR = {
       encode: 'Este navegador no puede generar MP4. Usa Chrome, Edge o Safari actualizados.',
       generic: 'Algo salió mal: {m}',
     },
-    footer: 'Hecho por @thedunamismovement · Whisper + ffmpeg, directo en el navegador',
+    footer: 'Hecho por Matheus Ivanesciuc · Libre de derechos de autor',
   },
 };
 
