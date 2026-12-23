@@ -2,12 +2,14 @@
 // The analysis runs in the background (the speech model starts loading as soon as the page opens):
 // the audio is split into pieces while the user says which languages the video has; the language
 // of each piece is then found among those, and the kept language is transcribed window by window.
-// Its text shows up live on the text step, with what Whisper was unsure about in red for the user
-// to settle while the rest is still being heard. The output is the video cut down to one
-// language, with the voice cleaned up.
+// Its text shows up live on the text step. The words only have to be roughly right: what matters
+// is where each language starts and ends. So the user is asked, in red, only where that is in doubt
+// (a phrase whose language is unclear, or a word Whisper was unsure of right at a hand-off), while
+// the rest is still being heard. The output is the video cut down to one language, with the voice
+// cleaned up. The full word-by-word review is kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, buildBlocks, refineBlocks, timeline, weakGroups } from './analyze.js';
+import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, timeline, weakGroups, atHandoff } from './analyze.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
 
@@ -27,8 +29,12 @@ const human = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.
 const pct = f => `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
 const MB = { webgpu: 322, wasm: 249, phone: 78 }; // speech model download, in MB
 const LANGS = ['pt', 'en', 'es'];
-const WEAK = 0.4; // words Whisper gave less probability than this are shown as doubts
+const WEAK = 0.4; // words Whisper gave less probability than this are doubtful
 const SURE = 0.85; // a piece in doubt whose words all came out this sure is in the kept language
+// The review: 'language' asks only what changes the cut. 'words' (?review=words) is the full word
+// review, every doubtful word with Whisper's other reading and a field to type the right one; it is
+// kept for when the words themselves matter again (captions). See docs/word-review.md.
+const WORDS = new URLSearchParams(location.search).get('review') === 'words';
 
 const S = {
   ui: pickLang(), step: 0, max: 0, device: 'wasm',
@@ -369,9 +375,11 @@ function pickKeep(l) {
 
 // ------------------------------------------------------------------------------- transcription
 
-/** Keep flags per piece: the user's decision, else what the transcript settled, else the detected language. */
-const keepFlags = (withUnsure = false) => S.pieces.map((p, i) => S.langDec[i] ?? S.auto[i]
-  ?? (S.cal.items[i].lang === S.keep || (withUnsure && S.cal.items[i].unsure)));
+/** Whether piece i is in the kept language: the user's decision, else what the transcript settled,
+ *  else the detected language. With `withUnsure`, pieces whose language is in doubt count too. */
+const keptPiece = (i, withUnsure = false) => S.langDec[i] ?? S.auto[i]
+  ?? (S.cal.items[i].lang === S.keep || (withUnsure && S.cal.items[i].unsure));
+const keepFlags = (withUnsure = false) => S.pieces.map((p, i) => keptPiece(i, withUnsure));
 
 function resetText() {
   cancel(S.tjob);
@@ -394,7 +402,7 @@ async function transcribe() {
   status('asr', 0);
   try {
     // on phones one window per worker (a fresh one before the first, after the language step)
-    const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: S.skip, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
+    const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: S.skip, alts: WORDS, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
     let k0 = 0, base = 0;
     for (;;) {
       if (PHONE) { await fresh(); if (S.tjob !== id) return; }
@@ -426,11 +434,11 @@ function resetLive() {
 }
 
 function renderLive() {
-  $('#textHint').textContent = t('textHint', { lang: t('lang.' + (S.keep || 'pt')) });
+  $('#textHint').textContent = t(WORDS ? 'textHintWords' : 'textHint', { lang: t('lang.' + (S.keep || 'pt')) });
   liveMeta();
 }
 
-const openDoubts = () => S.doubts.filter(d => (d.kind === 'word' ? d.fixed == null : S.langDec[d.piece] == null)).length;
+const openDoubts = () => S.doubts.filter(d => (d.kind === 'word' ? d.fixed == null : d.kind === 'edge' ? d.keep == null : S.langDec[d.piece] == null)).length;
 
 /** The line above the text: what Whisper is doing, and how many doubts are open. */
 function liveMeta() {
@@ -539,14 +547,22 @@ function onProbs(m) {
   if (m.id !== S.tjob) return;
   m.p.forEach((p, j) => { if (S.words[m.base + j]) S.words[m.base + j].p = p; });
   const ws = S.words.slice(m.base, m.base + m.p.length);
-  for (const g of weakGroups(ws, WEAK, S.skip)) wrapDoubt(m.base + g.from, m.base + g.to, m.base + g.wi);
   settlePieces(L.winTo[m.k] ?? Infinity);
+  for (const g of weakGroups(ws, WEAK, S.skip)) {
+    const G = { from: m.base + g.from, to: m.base + g.to, wi: m.base + g.wi };
+    // the word review marks every doubtful word; otherwise a doubtful word only matters where the
+    // speech before it and after it are in different languages (between two words of one language
+    // it cannot change the cut), and there the question is keep or cut
+    if (WORDS) wrapDoubt(G, 'word');
+    else if (atHandoff(G, S.words, S.pieces.length, i => keptPiece(i))) wrapDoubt(G, 'edge');
+  }
   liveMeta();
   if (popRec) placePop(popRec.el);
 }
 
-/** Marks words from..to as one doubt (red). */
-function wrapDoubt(from, to, wi) {
+/** Marks words from..to as one doubt (red): `word` asks which reading is right, `edge` whether
+ *  they are in the kept language. */
+function wrapDoubt({ from, to, wi }, kind) {
   const first = L.wordEl[from], last = L.wordEl[to];
   if (!first || !last || first.parentNode !== last.parentNode) return;
   const d = el('span', { class: 'doubt word', role: 'button', tabindex: '0' });
@@ -558,7 +574,8 @@ function wrapDoubt(from, to, wi) {
     if (n === last) break;
     n = next;
   }
-  d._rec = { kind: 'word', from, to, wi, heard: S.words.slice(from, to + 1).map(w => w.w).join(' '), alts: null, fixed: null, el: d };
+  const heard = S.words.slice(from, to + 1).map(w => w.w).join(' ');
+  d._rec = kind === 'word' ? { kind, from, to, wi, heard, alts: null, fixed: null, el: d } : { kind, from, to, heard, keep: null, el: d };
   S.doubts.push(d._rec);
 }
 
@@ -607,14 +624,15 @@ function fillPop(rec) {
   const pop = $('#pop');
   const head = el('div', { class: 'pop-head' }, S.clip,
     el('div', { class: 'pop-t' },
-      el('h4', {}, rec.kind === 'lang' ? t('langCard', { lang: t('lang.' + S.keep) }) : t('whichRight')),
+      el('h4', {}, rec.kind === 'word' ? t('whichRight') : t('langCard', { lang: t('lang.' + S.keep) })),
       el('button', { class: 'linkbtn', type: 'button', onclick: () => playClip(rec) }, '↺ ' + t('listen'))),
     el('button', { class: 'x', type: 'button', 'aria-label': t('close'), onclick: closePop }, '×'));
   let body;
-  if (rec.kind === 'lang') {
+  if (rec.kind !== 'word') {
+    const now = rec.kind === 'edge' ? rec.keep : S.langDec[rec.piece];
     body = [el('div', { class: 'choices' },
-      el('button', { class: 'opt', type: 'button', onclick: () => resolveLang(rec, true) }, t('keep')),
-      el('button', { class: 'opt', type: 'button', onclick: () => resolveLang(rec, false) }, t('cut')))];
+      el('button', { class: `opt${now === true ? ' on' : ''}`, type: 'button', onclick: () => resolveKeep(rec, true) }, t('keep')),
+      el('button', { class: `opt${now === false ? ' on' : ''}`, type: 'button', onclick: () => resolveKeep(rec, false) }, t('cut')))];
   } else {
     // the two likeliest readings: what Whisper heard, and its best other guess
     const opts = [rec.heard, ...(rec.alts || []).slice(0, 1)];
@@ -652,8 +670,10 @@ function closePop() {
 function playClip(rec) {
   const v = S.clip;
   if (!v) return;
+  // a word at a hand-off is played with a second either side, so both voices are heard
   const [a, b] = rec.kind === 'lang' ? [S.pieces[rec.piece].s - 0.25, S.pieces[rec.piece].e + 0.25]
-    : [S.words[rec.from].s - 0.8, S.words[rec.to].e + 0.5];
+    : rec.kind === 'edge' ? [S.words[rec.from].s - 1, S.words[rec.to].e + 1]
+      : [S.words[rec.from].s - 0.8, S.words[rec.to].e + 0.5];
   S.clipEnd = Math.min(S.src.duration, b);
   try { v.currentTime = Math.max(0, a); } catch (e) { /* not ready yet */ }
   v.play().catch(() => {});
@@ -670,8 +690,10 @@ function resolveWord(rec, text) {
   liveMeta();
 }
 
-function resolveLang(rec, keep) {
-  S.langDec[rec.piece] = keep;
+/** Keep or cut: a whole piece whose language is in doubt, or words at a hand-off. */
+function resolveKeep(rec, keep) {
+  if (rec.kind === 'edge') rec.keep = keep;
+  else S.langDec[rec.piece] = keep;
   rec.el.classList.toggle('ok', keep);
   rec.el.classList.toggle('cut', !keep);
   closePop();
@@ -680,10 +702,13 @@ function resolveLang(rec, keep) {
 
 // ------------------------------------------------------------------------------- the cut
 
-/** Output segments for the current state. The word timings move each hand-off to the other
- *  language to the quietest moment between the two voices. */
+/** Output segments for the current state. Words the user cut at a hand-off come out; the word
+ *  timings then move each hand-off to the quietest moment between the two voices. */
 function cut() {
-  const blocks = refineBlocks(buildBlocks(S.pieces, keepFlags(false), { duration: S.duration }), S.words, S.db);
+  const drop = S.doubts.filter(d => d.kind === 'edge' && d.keep === false);
+  const gone = new Set(drop.flatMap(d => Array.from({ length: d.to - d.from + 1 }, (x, k) => d.from + k)));
+  const blocks = refineBlocks(dropRanges(buildBlocks(S.pieces, keepFlags(false), { duration: S.duration }),
+    drop.map(d => dropSpan(S.words, d.from, d.to, S.tblocks, S.db))), S.words.filter((w, i) => w && !gone.has(i)), S.db);
   const segs = timeline(blocks, S.fps);
   return { segs, total: segs.reduce((a, g) => a + g.frames / S.fps, 0) };
 }

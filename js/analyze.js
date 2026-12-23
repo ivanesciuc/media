@@ -136,6 +136,45 @@ export function refineBlocks(blocks, words, db) {
   return blocks.filter(b => b.e - b.s > 0.25);
 }
 
+/**
+ * Cuts time ranges out of the blocks (words the user said are in the other language). A block that
+ * loses its middle is split in two; the new edges are hand-offs, so `refineBlocks` treats them as
+ * hard edges.
+ */
+export function dropRanges(blocks, ranges) {
+  let out = blocks;
+  for (const [s, e] of ranges) {
+    out = out.flatMap(b => {
+      if (e <= b.s || s >= b.e) return [b];
+      const parts = [];
+      if (s > b.s) parts.push({ ...b, e: s, hardEnd: true });
+      if (e < b.e) parts.push({ ...b, s: e, hardStart: true });
+      return parts;
+    });
+  }
+  return out;
+}
+
+/**
+ * The stretch of source time to drop when the user says words i0..i1 (at a hand-off) are not in the
+ * kept language. Whisper squeezes the timing of the words next to a cut, so each side moves to the
+ * quietest 10 ms frame within 0.3 s outwards of the word (never past the middle of the kept word
+ * next to it); a side with no kept word after it in the block runs to the block's edge.
+ * `blocks` are the transcription blocks the words' `b` points into.
+ */
+export function dropSpan(words, i0, i1, blocks, db) {
+  const F = 100;
+  const quietest = (a, b) => {
+    let best = Math.max(0, Math.round(a * F));
+    for (let f = best; f <= Math.round(b * F) && f < db.length; f++) if (db[f] < db[best]) best = f;
+    return best / F;
+  };
+  const w0 = words[i0], w1 = words[i1], prev = words[i0 - 1], next = words[i1 + 1], blk = blocks[w0.b];
+  const s = prev && prev.b === w0.b ? quietest(Math.max(w0.s - 0.3, (prev.s + prev.e) / 2), w0.s + 0.05) : blk.s;
+  const e = next && next.b === w1.b ? quietest(w1.e - 0.05, Math.min(w1.e + 0.3, (next.s + next.e) / 2)) : blocks[w1.b].e;
+  return [s, e];
+}
+
 /** Output timeline: each block starts where the previous one ended, frame-aligned at `fps`. */
 export function timeline(blocks, fps = 30) {
   let t = 0;
@@ -145,6 +184,25 @@ export function timeline(blocks, fps = 30) {
     t += frames / fps;
     return seg;
   });
+}
+
+/**
+ * Whether the run of words `g` ({from, to}, indices into `words`) sits where one language hands off
+ * to another: the speech just before it and the speech just after it are in different languages.
+ * Only there can a word Whisper was unsure of move the cut; inside a stretch of one language it
+ * does not matter. The neighbour on each side is the next word of the same block, or else the
+ * next piece; `kept(i)` says whether piece i is in the kept language. At the very start or end
+ * of the video there is no hand-off.
+ */
+export function atHandoff(g, words, nPieces, kept) {
+  const side = (w, edge, dir) => {
+    if (w && w.b === edge.b) return kept(w.piece);
+    const p = edge.piece + dir;
+    return p >= 0 && p < nPieces ? kept(p) : null;
+  };
+  const before = side(words[g.from - 1], words[g.from], -1);
+  const after = side(words[g.to + 1], words[g.to], 1);
+  return before != null && after != null && before !== after;
 }
 
 /**

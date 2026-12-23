@@ -19,11 +19,20 @@ server, no account and no cost to the person using it or to whoever hosts the pa
    the language of each piece is only looked for among these), then *Qual language te gustarías
    to keep?*, with how much of the audio each one has. With one language there is nothing to cut.
 3. **Text**: the kept language's words appear while Whisper is still listening, one window
-   (about 28 s) at a time. What Whisper was unsure of is red; a tap opens a pop-up right above it
-   that plays the moment and offers the two likeliest readings plus a field to type the right one.
-   A whole piece whose language is in doubt asks keep or cut instead. Whisper does not wait for the
-   answers. Pieces it can settle itself are not asked: if the kept language's words came out sure
-   (two or more, geometric mean ≥ 0.85) the piece stays, and if none were heard it goes.
+   (about 28 s) at a time. They only have to be roughly right: what matters is where each language
+   starts and ends. So red marks only what can change the cut, and a tap opens a pop-up right above
+   it that plays the moment and asks keep or cut:
+   - a phrase whose language is in doubt. Pieces Whisper can settle itself are not asked: if the
+     kept language's words came out sure (two or more, geometric mean ≥ 0.85) the piece stays, and
+     if none were heard it goes;
+   - a word Whisper was unsure of, but only at a hand-off: when the speech just before it and just
+     after it are in different languages, so it could belong to either voice. Between two words of
+     the same language it is let go. A "cut" answer drops the word, and anything between it and
+     the other language, at the quietest moment next to it.
+
+   Whisper does not wait for the answers. The full word review that came before (every doubtful
+   word, with Whisper's other reading and a field to type the right one) is kept for when the words
+   matter again: add `?review=words` to the address, and see [docs/word-review.md](docs/word-review.md).
 4. **Format**: 9:16, 4:5, 1:1, 3:4, 2:3, 4:3, 16:9, 21:9 or the original shape; fill (crop, with a
    framing slider) or the whole picture over a blurred background.
 5. **Done**: the MP4 (H.264 + AAC, 1080p or 720p). The audio is cut with short fades so the joins
@@ -35,8 +44,8 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 | part | does | runs on |
 |---|---|---|
 | `js/segment.js` | speech regions and short pieces from the audio energy | worker |
-| `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word, and its best other reading | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
-| `js/analyze.js` | calibrates the language scores on the video itself, groups the doubtful words, builds the cut, finds the quiet point at each hand-off | page |
+| `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
+| `js/analyze.js` | calibrates the language scores on the video itself, finds the doubtful words that sit at a hand-off, builds the cut, finds the quiet point at each hand-off | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
 | `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux, streamed into a file in the site's private storage where the browser allows it (else built in memory) | page |

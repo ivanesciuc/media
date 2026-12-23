@@ -104,11 +104,11 @@ async function handle(m) {
         const { words, texts } = await transcribeWindow(W, win, m.lang);
         check(m.id);
         post('words', { id: m.id, k, n: wins.length, base, from, to, words: words.map(({ w, s, e, b }) => ({ w, s, e, b })) });
-        // how sure Whisper was of each word, then other spellings for the doubtful ones
+        // how sure Whisper was of each word, then (for the word review) other spellings for the doubtful ones
         const ctx = await scoreWords(W, win.audio, texts, words, m.lang);
         check(m.id);
         post('probs', { id: m.id, k, base, p: words.map(w => w.p ?? 1) });
-        for (const g of weakGroups(words, m.thr, m.skip)) {
+        if (m.alts) for (const g of weakGroups(words, m.thr, m.skip)) {
           const alts = await alternatives(W, ctx, g.wi, 1);
           check(m.id);
           post('alts', { id: m.id, k, from: base + g.from, wi: base + g.wi, alts });
