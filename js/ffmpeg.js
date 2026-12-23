@@ -31,7 +31,9 @@ export function ffmpegLoad(onProgress) {
       fetchURL(CORE + 'ffmpeg-core.js', 'text/javascript'),
       fetchURL(CORE + 'ffmpeg-core.wasm', 'application/wasm', onProgress),
     ]);
-    await f.load({ coreURL, wasmURL });
+    // its worker from the plain address (this file may be served under v/<release>/, see sw.js)
+    const classWorkerURL = new URL('../vendor/ffmpeg/worker.js', import.meta.url).href.replace(/\/v\/[\w.-]+\//, '/');
+    await f.load({ coreURL, wasmURL, classWorkerURL });
     ff = f;
     return f;
   })();

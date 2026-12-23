@@ -542,7 +542,8 @@ export function createEditor(api) {
   };
   v.addEventListener('play', () => { preview.pause(); playBtn(); if (!raf) raf = requestAnimationFrame(tick); });
   v.addEventListener('pause', () => { playBtn(); frameUI(cur); });
-  v.addEventListener('loadedmetadata', () => { if (!dur) { dur = v.duration; layout(); } if (want != null) seekTo(want, false); });
+  // iOS shows a video black until it is asked for a frame: a seek asks for one
+  v.addEventListener('loadedmetadata', () => { if (!dur) { dur = v.duration; layout(); } seekTo(want ?? Math.max(cur, 0.001), false); });
   new ResizeObserver(() => layout()).observe(track);
 
   // ---------------------------------------------------------------- the preview of the cut

@@ -62,6 +62,10 @@ const LID_BATCH = 120; // pieces per worker on phones
 
 let worker = null, hello = null, parked = null, waking = null, workerErr = null;
 const waits = [];
+// what ONNX Runtime says when a new worker can't get its memory (on iOS this happens when the worker
+// before it hasn't given its memory back yet); on a phone the job is then tried again (retrying)
+const MEMORY_ERR = /out of memory|RangeError|no available backend|could not allocate|memory access out of bounds/i;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 function onWorkerMsg({ data: m }) {
   // a restarted worker reads the model back from the browser's cache: that is no download
   if (m.type === 'download') { if (!S.modelReady) { S.dl = m.total ? m.loaded / m.total : 0; status(S.stKey, S.stF); } }
@@ -70,7 +74,7 @@ function onWorkerMsg({ data: m }) {
   else if (m.type === 'words') onWords(m);
   else if (m.type === 'probs') onProbs(m);
   else if (m.type === 'alts') onAlts(m);
-  else if (m.type === 'error') fail(new Error(m.message), m.req);
+  else if (m.type === 'error' && !(PHONE && MEMORY_ERR.test(m.message || ''))) fail(new Error(m.message), m.req);
   for (let i = waits.length - 1; i >= 0; i--) {
     const w = waits[i];
     const mine = w.id != null ? w.id === m.id : w.req === m.req;
@@ -88,8 +92,11 @@ function onWorkerErr(e) {
   status(null);
   fail(err, 'worker');
 }
+// The page's scripts may be served under v/<release>/ (see sw.js); a worker starts from the plain
+// address, which works with or without the service worker.
+const plainURL = u => new URL(String(u).replace(/\/v\/[\w.-]+\//, '/'));
 function spawn() {
-  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker = new Worker(plainURL(new URL('./worker.js', import.meta.url)), { type: 'module' });
   worker.onmessage = onWorkerMsg;
   worker.onerror = onWorkerErr;
   // messages sent before the worker says hello would be lost
@@ -126,11 +133,34 @@ async function park() {
   worker = null;
   parked = { audio: g.audio, seg: g.seg };
 }
-/** A fresh worker for the next part of the work (phones only). */
+/** A fresh worker for the next part of the work (phones only). The short pause gives iOS a moment
+ *  to take back the memory of the worker before. */
 async function fresh() {
   if (!PHONE) return;
   await park();
+  await sleep(250);
   await awake();
+}
+/** On a phone, a job that ran out of memory is tried again in a new worker, up to three times, after
+ *  a longer pause each time. Only the last failure is shown. `again()` says whether a new try still
+ *  makes sense (the job is still the current one, and nothing of it has been used yet). */
+async function retrying(where, job, again) {
+  for (let n = 1; ; n++) {
+    try {
+      return await job();
+    } catch (e) {
+      const mem = PHONE && e.code === 'worker-error' && MEMORY_ERR.test(e.message || '');
+      if (!mem) throw e;
+      if (n > 3 || !again()) { if (again()) fail(e, where); throw e; }
+      console.warn(`speech worker out of memory (${where}), try ${n + 1} of 4`);
+      const was = [S.stKey, S.stF];
+      status('retry');
+      await park();
+      await sleep(1500 * n);
+      if (!again()) throw e;
+      status(...was);
+    }
+  }
 }
 let jobs = 0;
 
@@ -305,7 +335,7 @@ async function findLangs() {
       probs = [];
       for (let from = 0; from < n; from += step) {
         if (from) { await fresh(); if (S.lidJob !== id) return; }
-        const r = await ask({ type: 'lid', id, device: DEVICE, size: SIZE, langs, from, to: from + step }, 'lid');
+        const r = await retrying('lid', () => ask({ type: 'lid', id, device: DEVICE, size: SIZE, langs, from, to: from + step }, 'lid'), () => S.lidJob === id);
         probs.push(...r.probs);
       }
     } catch (e) { return; }
@@ -417,7 +447,8 @@ async function transcribe() {
     let k0 = 0, base = 0;
     for (;;) {
       if (PHONE) { await fresh(); if (S.tjob !== id) return; }
-      const r = await ask({ ...msg, k0, k1: PHONE ? k0 + 1 : undefined, base }, 'transcribed');
+      // a window is tried again only if none of its words came yet (else they would show twice)
+      const r = await retrying('transcribe', () => ask({ ...msg, k0, k1: PHONE ? k0 + 1 : undefined, base }, 'transcribed'), () => S.tjob === id && S.asrK <= k0);
       if (r.next == null) break;
       k0 = r.next; base = r.base;
     }

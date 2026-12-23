@@ -70,6 +70,16 @@ CDN inside an isolated worker, which stopped the speech worker on iPhones and Ma
 downloads Transformers.js and imports it from a blob of its own, and ONNX Runtime's engine is
 served from this repo (`vendor/ort/`).
 
+The service worker also keeps a page from running with scripts from an earlier release. Browsers
+keep scripts in memory, and GitHub Pages lets them (and its own servers) keep each file for 10
+minutes, so right after a release a page could run the new `index.html` with an old `app.js`. So
+the service worker serves the page with its scripts and styles under `v/<release>/`, where the
+release is the page's Last-Modified date (GitHub Pages sets every file's to the time of the
+deploy), and maps those addresses back to the real files. The imports are relative, so the whole
+page follows. The two workers start from the plain addresses, and every file is checked with the
+server before it is used (a 304 when it hasn't changed). Without the service worker (the very first
+load, or a browser without one) the page loads the plain addresses as before.
+
 The first visit downloads the speech model and ffmpeg (about 7 MB compressed); the browser keeps
 them, so later visits start at once. On computers the model is Whisper small (about 250 MB; 320 MB
 on WebGPU). Phones get Whisper base (about 80 MB): it puts about twice as many pieces in the wrong
@@ -80,6 +90,9 @@ tablets the page:
 
 - restarts the speech worker every 120 pieces of the language step and after every transcript
   window (ONNX Runtime's memory only grows while a worker lives; a restart costs a few seconds);
+- tries a job again when the new worker can't get its memory ("RangeError: Out of memory": iOS
+  can take a moment to take back the memory of the worker before): the worker is closed, and after
+  a pause (1.5, 3, then 4.5 s) a new one tries, up to four times in all, before the error is shown;
 - closes ffmpeg once the audio is read, and both ffmpeg and the speech worker before the video is
   encoded;
 - streams the output into a file instead of memory (Safari 26 and later);
