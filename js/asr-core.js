@@ -1,7 +1,8 @@
 // Whisper steps used by the page: language of each speech piece, transcription of the kept
 // language with word timings, a confidence per word and other spellings for the doubtful ones.
 // `T` is the transformers.js module, so the same code runs in the browser worker and in Node tests.
-import { SR } from './segment.js';
+// with the same release as this file (see worker.js)
+const { SR } = await import('./segment.js' + new URL(import.meta.url).search);
 
 // Whisper small on computers: base mislabels about twice as many pieces on interpreted sermons.
 // Phones get base: a browser tab there has about 2 GB, and small needs more than that.

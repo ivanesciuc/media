@@ -9,15 +9,37 @@
 // Safari refuses a module script from a CDN inside an isolated worker (even with CORS and CORP
 // headers), but not data: so Transformers.js is downloaded (a CORS request, which isolation allows)
 // and imported from a blob of this page's own, and ONNX Runtime's engine comes from this site.
-import { speechRegions, splitPieces } from './segment.js';
-import { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives } from './asr-core.js';
-import { weakGroups } from './analyze.js';
+// This worker's own files load with the release of the page that started it (?v=<release>), like
+// the page's (see index.html), so a worker never runs with files kept from an earlier release.
+const V = new URL(import.meta.url).search;
+const { speechRegions, splitPieces } = await import('./segment.js' + V);
+const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives } = await import('./asr-core.js' + V);
+const { weakGroups } = await import('./analyze.js' + V);
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
-const T = await import(URL.createObjectURL(new Blob([await (await fetch(TF)).blob()], { type: 'text/javascript' })));
 
-T.env.allowLocalModels = false;
-T.env.useBrowserCache = true;
-T.env.backends.onnx.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href;
+// Transformers.js, downloaded when the model is first needed: a download that fails (a phone's
+// connection) is tried twice more, and a last failure is answered as an error, not a dead worker.
+let T = null, threads = 0;
+async function transformers() {
+  if (T) return T;
+  for (let i = 0; ; i++) {
+    try {
+      const res = await fetch(TF);
+      if (!res.ok) throw new Error(`Load failed: Transformers.js (HTTP ${res.status})`);
+      const mod = await import(URL.createObjectURL(new Blob([await res.blob()], { type: 'text/javascript' })));
+      mod.env.allowLocalModels = false;
+      mod.env.useBrowserCache = true;
+      mod.env.backends.onnx.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href;
+      // the page asks for one thread after repeated failures on a phone (much less memory)
+      if (threads) mod.env.backends.onnx.wasm.numThreads = threads;
+      T = mod;
+      return T;
+    } catch (e) {
+      if (i >= 2) throw new Error(`Load failed: ${e?.message || e}`);
+      await new Promise(r => setTimeout(r, 800 * (i + 1)));
+    }
+  }
+}
 
 let audio = null, seg = null, W = null, loading = null;
 const cancelled = new Set();
@@ -48,7 +70,7 @@ function ensureModel(want = 'auto', size = 'small') {
       }
     };
     const t0 = performance.now();
-    W = await loadWhisper(T, device, onProgress, f16, size);
+    W = await loadWhisper(await transformers(), device, onProgress, f16, size);
     post('model', { device: W.device, seconds: (performance.now() - t0) / 1000 });
     return W;
   })();
@@ -64,6 +86,7 @@ self.onmessage = ({ data: m }) => {
   if (m.type === 'cancel') { cancelled.add(m.id); return; }
   // the audio of the worker before this one, so its requests can go on here
   if (m.type === 'restore') { audio = m.audio; seg = m.seg; return; }
+  if (m.type === 'threads') { threads = m.n; if (T) T.env.backends.onnx.wasm.numThreads = m.n; return; }
   chain = chain.then(() => handle(m));
 };
 
@@ -71,7 +94,8 @@ async function handle(m) {
   try {
     check(m.id);
     if (m.type === 'load') {
-      await ensureModel(m.device, m.size);
+      // a failed load is answered by the request that needs the model, in a new worker
+      await ensureModel(m.device, m.size).catch(() => {});
     } else if (m.type === 'give') {
       // the page is about to close this worker: the audio goes back (moved, not copied)
       const a = audio;

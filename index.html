@@ -17,9 +17,29 @@
 <script src="coi.js"></script>
 <link rel="preload" href="assets/fonts/InterTight-SemiBold.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/Literata-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="css/tokens.css">
-<link rel="stylesheet" href="css/app.css">
-<link rel="modulepreload" href="js/app.js">
+<script>
+// Each release loads its own files. Browsers keep scripts in memory and GitHub Pages lets them keep
+// each file for 10 minutes, so right after a release this page could run with an earlier release's
+// scripts. So every script and style of the page loads as file?v=<release>, an address no earlier
+// release had: the release is this page's Last-Modified date, which GitHub Pages sets to the time
+// of the deploy. The import map gives the modules' own imports the same addresses; js/app.js starts
+// the workers with it too. A new module goes in this list.
+(function () {
+  var t = Date.parse(document.lastModified);
+  var q = '?v=' + (isNaN(t) ? Date.now() : Math.round(t / 1000)).toString(36);
+  var mods = ['app', 'analyze', 'asr-core', 'compositor', 'editor', 'ffmpeg', 'formats', 'i18n', 'render', 'segment']
+    .map(function (m) { return 'js/' + m + '.js'; })
+    .concat(['classes', 'const', 'errors', 'index', 'types', 'utils'].map(function (m) { return 'vendor/ffmpeg/' + m + '.js'; }));
+  var map = { imports: {} };
+  mods.forEach(function (m) { map.imports['./' + m] = './' + m + q; });
+  var html = '';
+  if (window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('importmap'))
+    html += '<script type="importmap">' + JSON.stringify(map) + '<\/script>';
+  ['css/tokens.css', 'css/app.css'].forEach(function (c) { html += '<link rel="stylesheet" href="' + c + q + '">'; });
+  html += '<script type="module" src="js/app.js' + q + '"><\/script>';
+  document.write(html);
+})();
+</script>
 </head>
 <body>
 
@@ -191,6 +211,5 @@
 
 <footer class="foot"><div class="wrap"><span data-t="footer"></span></div></footer>
 
-<script type="module" src="js/app.js"></script>
 </body>
 </html>

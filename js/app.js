@@ -46,6 +46,7 @@ const S = {
   spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
   langDec: {}, auto: {}, fixes: {}, doubts: [], ops: [], f16: false,
+  threads: 0, audioKept: null, audioCopy: null, // speech worker threads (0: ONNX Runtime's choice); the audio copy
   fmt: '9x16', fit: 'fill', pan: 0.5,
   res: 1080, voice: true, out: null,
 };
@@ -60,11 +61,12 @@ const PHONE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigato
 const SIZE = PHONE ? 'base' : 'small', DEVICE = PHONE ? 'wasm' : 'auto';
 const LID_BATCH = 120; // pieces per worker on phones
 
-let worker = null, hello = null, parked = null, waking = null, workerErr = null;
+let worker = null, hello = null, parked = null, waking = null;
 const waits = [];
-// what ONNX Runtime says when a new worker can't get its memory (on iOS this happens when the worker
-// before it hasn't given its memory back yet); on a phone the job is then tried again (retrying)
-const MEMORY_ERR = /out of memory|RangeError|no available backend|could not allocate|memory access out of bounds/i;
+// What a worker says when it can't go on but a new one may: it couldn't get its memory (on iOS this
+// happens when the worker before it hasn't given its memory back yet) or a download failed. Such a
+// job is tried again in a new worker (retrying), so these errors are not shown when they come.
+const RETRY_ERR = /out of memory|RangeError|no available backend|could not allocate|memory access out of bounds|load failed|failed to fetch|network ?error/i;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function onWorkerMsg({ data: m }) {
   // a restarted worker reads the model back from the browser's cache: that is no download
@@ -74,7 +76,7 @@ function onWorkerMsg({ data: m }) {
   else if (m.type === 'words') onWords(m);
   else if (m.type === 'probs') onProbs(m);
   else if (m.type === 'alts') onAlts(m);
-  else if (m.type === 'error' && !(PHONE && MEMORY_ERR.test(m.message || ''))) fail(new Error(m.message), m.req);
+  else if (m.type === 'error' && !RETRY_ERR.test(m.message || '')) fail(new Error(m.message), m.req);
   for (let i = waits.length - 1; i >= 0; i--) {
     const w = waits[i];
     const mine = w.id != null ? w.id === m.id : w.req === m.req;
@@ -84,42 +86,60 @@ function onWorkerMsg({ data: m }) {
     } else if (w.type === m.type && (w.id == null || w.id === m.id)) { w.res(m); waits.splice(i, 1); }
   }
 }
-// the worker itself stopped (its scripts didn't load, or it crashed): say so instead of waiting forever
+// The worker itself stopped (a script that didn't load, or a crash). It is let go: what was waiting
+// for it fails with code 'worker', and the next request starts a new worker, which gets the audio
+// from the copy on disk (keepAudio). The job that was running is tried again (retrying).
 function onWorkerErr(e) {
   e.preventDefault?.();
-  const err = workerErr = Object.assign(new Error(e.message || 'the speech worker stopped'), { code: 'worker' });
+  if (e.target && e.target !== worker) return; // one that was closed already
+  const at = e.filename ? ` (${String(e.filename).split('/').pop().split('?')[0]}:${e.lineno})` : '';
+  const err = Object.assign(new Error((e.message || 'the speech worker stopped') + at), { code: 'worker' });
+  console.warn('speech worker stopped', err.message);
+  try { worker?.terminate(); } catch (x) { /* already gone */ }
+  worker = null; hello = null; waking = null;
+  parked = { lost: true };
   waits.splice(0).forEach(w => w.rej(err));
-  status(null);
-  fail(err, 'worker');
 }
-// The page's scripts may be served under v/<release>/ (see sw.js); a worker starts from the plain
-// address, which works with or without the service worker.
+// The page's files load as ?v=<release> (see index.html), and the worker's with the same release.
+// Under an earlier service worker they could also be under v/<release>/: a worker always starts from
+// the plain address, which works with or without the service worker.
+const RELEASE = new URL(import.meta.url).searchParams.get('v') || '';
 const plainURL = u => new URL(String(u).replace(/\/v\/[\w.-]+\//, '/'));
 function spawn() {
-  worker = new Worker(plainURL(new URL('./worker.js', import.meta.url)), { type: 'module' });
+  worker = new Worker(plainURL(new URL('./worker.js' + (RELEASE ? '?v=' + RELEASE : ''), import.meta.url)), { type: 'module' });
   worker.onmessage = onWorkerMsg;
   worker.onerror = onWorkerErr;
   // messages sent before the worker says hello would be lost
   hello = new Promise((res, rej) => waits.push({ type: 'hello', req: 'hello', res, rej }));
+  hello.catch(() => {}); // a worker that stops before hello: whoever waits for it is told
 }
-/** The worker, ready for messages: started again, with the audio it had, if it was put away. */
+/** The worker, ready for messages: started again, with the audio it had, if it was put away (or
+ *  from the copy on disk, if it stopped). */
 function awake() {
   if (worker && !parked) return hello;
-  return waking ??= (async () => {
-    if (!worker) spawn();
-    await hello;
-    if (parked) {
-      const p = parked;
-      parked = null;
-      if (p.audio) worker.postMessage({ type: 'restore', audio: p.audio, seg: p.seg }, [p.audio.buffer]);
-      if (S.modelReady) worker.postMessage({ type: 'load', device: DEVICE, size: SIZE });
+  if (waking) return waking;
+  const w = waking = (async () => {
+    await null; // the rest runs after `w` is set
+    try {
+      if (!worker) spawn();
+      await hello;
+      if (S.threads) worker.postMessage({ type: 'threads', n: S.threads });
+      if (parked) {
+        const p = parked;
+        parked = null;
+        const audio = p.audio || (p.lost && S.prepared ? await keptAudio() : null);
+        const seg = p.seg || (S.pieces ? { db: S.db, pieces: S.pieces } : null);
+        if (audio) worker.postMessage({ type: 'restore', audio, seg }, [audio.buffer]);
+        if (S.modelReady) worker.postMessage({ type: 'load', device: DEVICE, size: SIZE });
+      }
+    } finally {
+      if (waking === w) waking = null;
     }
-    waking = null;
   })();
+  return w;
 }
 const send = async (msg, transfer) => { await awake(); worker.postMessage(msg, transfer || []); };
 const ask = (msg, until, transfer) => new Promise((res, rej) => {
-  if (workerErr) { rej(workerErr); return; }
   waits.push({ type: until, id: msg.id, req: msg.type, res, rej });
   send(msg, transfer).catch(rej);
 });
@@ -129,7 +149,7 @@ async function park() {
   if (!worker || parked) return;
   await awake();
   const g = await ask({ type: 'give' }, 'given');
-  worker.terminate();
+  worker?.terminate();
   worker = null;
   parked = { audio: g.audio, seg: g.seg };
 }
@@ -141,26 +161,56 @@ async function fresh() {
   await sleep(250);
   await awake();
 }
-/** On a phone, a job that ran out of memory is tried again in a new worker, up to three times, after
- *  a longer pause each time. Only the last failure is shown. `again()` says whether a new try still
- *  makes sense (the job is still the current one, and nothing of it has been used yet). */
+/** A job that stopped because its worker did (or couldn't get its memory, or a download failed) is
+ *  tried again in a new worker, up to three times, after a longer pause each time; on a phone the
+ *  last two tries use one thread (slower, but much less memory). Only the last failure is shown.
+ *  `again()` says whether a new try still makes sense (the job is still the current one, and
+ *  nothing of it has been used yet). */
+const retryable = e => e?.code === 'worker' || (e?.code === 'worker-error' && RETRY_ERR.test(e.message || ''));
 async function retrying(where, job, again) {
   for (let n = 1; ; n++) {
     try {
-      return await job();
+      return await job(n);
     } catch (e) {
-      const mem = PHONE && e.code === 'worker-error' && MEMORY_ERR.test(e.message || '');
-      if (!mem) throw e;
+      if (!retryable(e)) throw e;
       if (n > 3 || !again()) { if (again()) fail(e, where); throw e; }
-      console.warn(`speech worker out of memory (${where}), try ${n + 1} of 4`);
+      console.warn(`speech worker: ${e.message} (${where}), try ${n + 1} of 4`);
       const was = [S.stKey, S.stF];
       status('retry');
-      await park();
+      if (PHONE && n >= 2) S.threads = 1;
+      // a worker that still answers gives its audio back; one that stopped is gone already
+      try { await park(); } catch (x) { try { worker?.terminate(); } catch (y) { /* gone */ } worker = null; parked = { lost: true }; }
       await sleep(1500 * n);
       if (!again()) throw e;
       status(...was);
     }
   }
+}
+
+// A copy of the 16 kHz audio, on disk (Cache Storage), so that a new worker can take over if one
+// stops. Where Cache Storage fails, a computer keeps it in memory; a phone goes without (memory is
+// what it is short of), and a worker that stops there can't be replaced.
+const AUDIO_COPY = 'media-audio';
+// Wait for it before the samples are moved to the worker: Safari reads them only as it writes.
+function keepAudio(a16) {
+  S.audioCopy = null;
+  const before = S.audioKept; // the earlier copy's removal (see the end of this file)
+  return S.audioKept = (async () => {
+    await before;
+    try { await (await caches.open(AUDIO_COPY)).put('audio16k', new Response(a16)); }
+    catch (e) {
+      console.warn('audio copy', e);
+      if (!PHONE) S.audioCopy = a16.slice();
+    }
+  })();
+}
+async function keptAudio() {
+  await S.audioKept;
+  if (S.audioCopy) return S.audioCopy.slice();
+  const r = self.caches ? await (await caches.open(AUDIO_COPY)).match('audio16k').catch(() => null) : null;
+  const a = r && new Float32Array(await r.arrayBuffer());
+  if (!a || a.length !== Math.round(S.duration * 16000)) throw new Error('the copy of the audio is gone');
+  return a;
 }
 let jobs = 0;
 
@@ -275,6 +325,7 @@ async function onFile(file) {
   if (!supported()) { fail(Object.assign(new Error('browser'), { code: 'browser' })); return; }
   $('#error').hidden = true;
   S.file = file;
+  S.threads = 0;
   try {
     S.src = await openVideo(file);
   } catch (e) { fail(e); return; }
@@ -306,11 +357,18 @@ async function analyze() {
   status('ffmpeg', 0);
   await ffmpegLoad((got, total) => status('ffmpeg', total ? got / total : 0));
   status('audio', 0);
-  const a16 = await audio16k(S.file, s => status('audio', s / S.src.duration));
+  const file = S.file;
+  const a16 = await audio16k(file, s => status('audio', s / S.src.duration));
   // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
   if (PHONE) ffmpegFree();
   S.duration = a16.length / 16000;
-  const P = await ask({ type: 'audio', audio: a16 }, 'pieces', [a16.buffer]);
+  await keepAudio(a16);
+  let first = a16;
+  const P = await retrying('analyze', async () => {
+    const a = first || await keptAudio();
+    first = null;
+    return ask({ type: 'audio', audio: a }, 'pieces', [a.buffer]);
+  }, () => S.file === file);
   S.pieces = P.pieces;
   S.db = new Float32Array(P.db);
   S.prepared = true;
@@ -334,8 +392,10 @@ async function findLangs() {
       const n = S.pieces.length, step = PHONE ? LID_BATCH : n;
       probs = [];
       for (let from = 0; from < n; from += step) {
-        if (from) { await fresh(); if (S.lidJob !== id) return; }
-        const r = await retrying('lid', () => ask({ type: 'lid', id, device: DEVICE, size: SIZE, langs, from, to: from + step }, 'lid'), () => S.lidJob === id);
+        const r = await retrying('lid', async () => {
+          if (from) { await fresh(); if (S.lidJob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
+          return ask({ type: 'lid', id, device: DEVICE, size: SIZE, langs, from, to: from + step }, 'lid');
+        }, () => S.lidJob === id);
         probs.push(...r.probs);
       }
     } catch (e) { return; }
@@ -431,7 +491,8 @@ function resetText() {
 async function transcribe() {
   cancel(S.tjob);
   const lang = S.keep, id = ++jobs;
-  S.tjob = id; S.wordsLang = lang; S.words = []; S.asrDone = false; S.asrK = 0; S.asrN = 0;
+  S.tjob = id; S.wordsLang = lang; S.words = []; S.asrDone = false; S.asrK = 0; S.asrN = 0; S.asrBase = 0;
+  S.probsK = 0; S.winBase = []; S.winN = []; S.redo = {};
   S.auto = {};
   S.tflags = keepFlags(true);
   S.tblocks = buildBlocks(S.pieces, S.tflags, { duration: S.duration });
@@ -446,9 +507,13 @@ async function transcribe() {
     const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: S.skip, alts: WORDS, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
     let k0 = 0, base = 0;
     for (;;) {
-      if (PHONE) { await fresh(); if (S.tjob !== id) return; }
-      // a window is tried again only if none of its words came yet (else they would show twice)
-      const r = await retrying('transcribe', () => ask({ ...msg, k0, k1: PHONE ? k0 + 1 : undefined, base }, 'transcribed'), () => S.tjob === id && S.asrK <= k0);
+      const r = await retrying('transcribe', async n => {
+        if (PHONE) { await fresh(); if (S.tjob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
+        // after a stop, from the first window whose scores haven't come (if its words have, they
+        // stay as they are: see onWords)
+        if (n > 1) { k0 = S.probsK; base = S.winBase[k0] ?? S.asrBase; if (S.asrN && k0 >= S.asrN) return { next: null }; }
+        return ask({ ...msg, k0, k1: PHONE ? k0 + 1 : undefined, base }, 'transcribed');
+      }, () => S.tjob === id);
       if (r.next == null) break;
       k0 = r.next; base = r.base;
     }
@@ -566,7 +631,11 @@ function settlePieces(to) {
 
 function onWords(m) {
   if (m.id !== S.tjob) return;
-  S.asrK = m.k + 1; S.asrN = m.n;
+  // a window run again after its worker stopped: its words are on the page already, and its scores
+  // are used only if Whisper heard the same number of words again
+  if (m.k < S.asrK) { S.redo[m.k] = m.words.length === S.winN[m.k]; return; }
+  S.asrK = m.k + 1; S.asrN = m.n; S.asrBase = m.base + m.words.length;
+  S.winBase[m.k] = m.base; S.winN[m.k] = m.words.length;
   status('asr', (m.k + 1) / m.n);
   L.winTo[m.k] = m.to;
   // the words come in one go per window; they are revealed one after the other, as if typed
@@ -590,6 +659,8 @@ function onWords(m) {
 
 function onProbs(m) {
   if (m.id !== S.tjob) return;
+  S.probsK = Math.max(S.probsK, m.k + 1);
+  if (S.redo[m.k] === false || m.k < S.probsK - 1) return;
   m.p.forEach((p, j) => { if (S.words[m.base + j]) S.words[m.base + j].p = p; });
   const ws = S.words.slice(m.base, m.base + m.p.length);
   settlePieces(L.winTo[m.k] ?? Infinity);
@@ -846,6 +917,8 @@ function renderSummary() {
   document.querySelectorAll('#res button').forEach(b => b.classList.toggle('on', +b.dataset.res === S.res));
   if (wait) { $('#summary').replaceChildren(); return; }
   const c = cut();
+  // nothing kept (no speech in that language): say so, instead of a video of nothing
+  if (!c.segs.length) { $('#make').disabled = true; $('#summary').replaceChildren(el('span', {}, t('err.empty'))); return; }
   const f = fmtObj();
   const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
   $('#summary').replaceChildren(
@@ -869,6 +942,7 @@ async function make() {
   const show = (f, extra = '') => { bar.style.width = pct(f); txt.textContent = `${t('making')} ${pct(f)} ${extra}`; };
   try {
     const c = cut();
+    if (!c.segs.length) throw Object.assign(new Error('nothing kept'), { code: 'empty' });
     const f = fmtObj();
     const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
     if (!(await canEncode(W, H))) throw Object.assign(new Error('encode'), { code: 'encode' });
@@ -951,6 +1025,7 @@ applyTexts();
 go(0);
 $('#phoneHint').hidden = !PHONE;
 tidyOutputs(null); // videos made in an earlier visit
+S.audioKept = self.caches?.delete(AUDIO_COPY).catch(() => {}) || null; // and the audio of an earlier visit
 // the speech model is bigger on WebGPU, which is only used when the GPU has fp16
 if (!PHONE) navigator.gpu?.requestAdapter().then(a => { S.f16 = !!a?.features.has('shader-f16'); applyTexts(); }).catch(() => {});
 if (!supported()) fail(Object.assign(new Error('browser'), { code: 'browser' }));

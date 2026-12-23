@@ -70,15 +70,16 @@ CDN inside an isolated worker, which stopped the speech worker on iPhones and Ma
 downloads Transformers.js and imports it from a blob of its own, and ONNX Runtime's engine is
 served from this repo (`vendor/ort/`).
 
-The service worker also keeps a page from running with scripts from an earlier release. Browsers
-keep scripts in memory, and GitHub Pages lets them (and its own servers) keep each file for 10
-minutes, so right after a release a page could run the new `index.html` with an old `app.js`. So
-the service worker serves the page with its scripts and styles under `v/<release>/`, where the
-release is the page's Last-Modified date (GitHub Pages sets every file's to the time of the
-deploy), and maps those addresses back to the real files. The imports are relative, so the whole
-page follows. The two workers start from the plain addresses, and every file is checked with the
-server before it is used (a 304 when it hasn't changed). Without the service worker (the very first
-load, or a browser without one) the page loads the plain addresses as before.
+**Releases.** Browsers keep scripts in memory, and GitHub Pages lets them (and its own servers)
+keep each file for 10 minutes, so right after a release a page could run the new `index.html` with
+an old `app.js` (this happened on an iPhone, twice). So each release loads its own files: a small
+script in `index.html` loads every script and style as `file?v=<release>`, an address no earlier
+release had, where the release is the page's Last-Modified date (GitHub Pages sets every file's to
+the time of the deploy). An import map gives the modules' imports the same addresses (a new module
+goes in its list), and `js/app.js` starts the speech worker with the release too, whose own imports
+follow it. This works with or without the service worker, which also checks every file with the
+server before it is used (a 304 when it hasn't changed). Pages of an earlier release asked for
+their files under `v/<release>/`; the service worker still maps those to the real files.
 
 The first visit downloads the speech model and ffmpeg (about 7 MB compressed); the browser keeps
 them, so later visits start at once. On computers the model is Whisper small (about 250 MB; 320 MB
@@ -90,16 +91,24 @@ tablets the page:
 
 - restarts the speech worker every 120 pieces of the language step and after every transcript
   window (ONNX Runtime's memory only grows while a worker lives; a restart costs a few seconds);
-- tries a job again when the new worker can't get its memory ("RangeError: Out of memory": iOS
-  can take a moment to take back the memory of the worker before): the worker is closed, and after
-  a pause (1.5, 3, then 4.5 s) a new one tries, up to four times in all, before the error is shown;
+- keeps a copy of the 16 kHz audio on disk (Cache Storage) while it works, so that a new speech
+  worker can take over from one that stops;
+- tries a job again (the audio's pieces, a batch of the language step, a transcript window) when
+  its worker crashed, couldn't get its memory ("RangeError: Out of memory": iOS can take a moment
+  to take back the memory of the worker before) or lost a download: after a pause (1.5, 3, then
+  4.5 s) a new worker tries, up to four times in all, the last two on one thread (slower, much less
+  memory), before the error is shown. A transcript window whose words had already shown is run
+  again for its scores only (they decide the questions), so the result is the same as without the
+  crash. The worker also tries the download of Transformers.js three times;
 - closes ffmpeg once the audio is read, and both ffmpeg and the speech worker before the video is
   encoded;
 - streams the output into a file instead of memory (Safari 26 and later);
 - keeps the screen on while it works (the page must stay open and in front).
 
 Tested in Playwright's WebKit with an iPhone profile and its memory capped at 2 GB: a 55-second
-video and a 15-minute video went through to the finished MP4 under the cap.
+video and a 15-minute video went through to the finished MP4 under the cap. With the speech worker
+made to crash at each stage (five crashes in one run) the 55-second video gave the same questions
+and the same MP4, byte for byte, as without them.
 
 **Browsers:** tested in Chrome on a computer (Edge and Brave use the same engine) and in WebKit,
 the engine of Safari, on an iPhone profile. Firefox 130+ has the features it needs (WebCodecs,
