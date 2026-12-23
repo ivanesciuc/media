@@ -36,7 +36,13 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 
    Below, the **preview of the final video** plays only the stretches that stay, one after the
    other, so you can scroll down, watch, go back up and adjust until it is right. The MP4 is
-   made from the same cut.
+   made from the same cut. The preview joins the stretches the way the MP4 does: two videos take
+   turns, the one off screen waiting at the next stretch, so a join is a switch rather than a seek
+   (a seek decodes from the key frame before, and stood the picture and the sound still for half
+   a second at every join). Where Web Audio can be used (computers, and iPhones with iOS 16.4 or
+   later), the sound gets the same 12 ms fades at each join and the same voice equaliser; only the
+   volume levelling is left for the MP4. Recorded, the preview's sound follows the MP4's within
+   10 ms over a dozen joins.
 
    Both players read where the video is from the frames it shows (`requestVideoFrameCallback`)
    and only seek once a video has a frame. Safari on iPhone, asked to seek before that, can leave

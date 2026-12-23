@@ -271,7 +271,11 @@ input[type=range] { width: 200px; accent-color: var(--emer); height: 32px; }
 .outprev .op-wait, .outprev.empty .op-hint { display: none; }
 .outprev.empty .op-wait { display: block; }
 .op-view video { display: block; width: 100%; height: min(42vh, 400px); object-fit: contain; background: var(--c-forest_ink); border-radius: 10px; }
-.outprev.empty .op-view video { opacity: .35; }
+.op-view { position: relative; }
+/* the preview's two videos take turns (see the preview in editor.js): one on screen, one waiting */
+.op-view video + video { position: absolute; left: 0; top: 0; }
+.op-view video:not(.on) { opacity: 0; pointer-events: none; }
+.outprev.empty .op-view video.on { opacity: .35; }
 .op-bar input[type=range] { flex: 1; min-width: 60px; accent-color: var(--moss); height: 30px; }
 
 /* doubts: red until settled, then like the rest of the text */
