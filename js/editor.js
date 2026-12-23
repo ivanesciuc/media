@@ -6,12 +6,14 @@
 // The stretches that stay in the video are green bars over the audio's waveform, and their edges can
 // be dragged to make them longer or shorter; letting go of an edge plays the moment around it. The
 // video darkens wherever the cut leaves it out. Under the bars, a strip with the language of each
-// piece, red where Whisper is unsure (the question for it shows up when the playhead gets there),
-// and the transcript's words when zoomed in. A strip above shows the whole video at once.
+// piece (a tap on one switches that piece between kept and cut), red where Whisper is unsure (the
+// question for it shows up when the playhead gets there), and the transcript's words when zoomed
+// in. The part under the playhead is outlined: the keep / cut button changes all of it, and Split
+// cuts it in two at the playhead first. A strip above shows the whole video at once.
 //
 // The timeline is drawn on canvases, so an hour-long sermon is as light as a minute; only the edge
 // handles near the view are elements. The page gives the data through `api` (see app.js) and gets
-// the user's edits back as {keep, s, e} stretches (applyEdits in analyze.js).
+// the user's edits back as {keep, s, e} stretches (applyEdits in analyze.js) and {split} points.
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const mmss = (t, tenths = true) => {
@@ -45,6 +47,69 @@ const TH = 116; // track height, CSS px
 const LANE = { ruler: [0, 16], main: [20, 82], strip: [86, 98], words: [100, 114] };
 const MAX_PPS = 400; // most zoomed in, pixels per second
 
+// ---------------------------------------------------------------- where a video is
+
+// Safari on iPhone, asked to seek before it has loaded any of the video, can leave that seek
+// pending while the video plays: `seeking` stays true and `currentTime` keeps returning the seek's
+// target for as long as that lasts (the timeline then stood still while the video played, and the
+// preview never knew to skip the parts that are cut). So the editor seeks only once a video has a
+// frame, and it also reads where a playing video is from the frames it shows
+// (requestVideoFrameCallback), which a stuck seek can't hold back.
+
+/** Seeks, and notes when: a seek the editor asked for has a moment to land. */
+function moveTo(el, t, fast) {
+  el._seekAt = performance.now();
+  if (fast && typeof el.fastSeek === 'function') el.fastSeek(t); else el.currentTime = t;
+}
+/** Follows the frames a video shows: `clock.t` is the media time of the latest one. */
+function frameClock(el) {
+  const c = { t: null, at: 0 };
+  if (typeof el.requestVideoFrameCallback !== 'function') return c;
+  const on = (now, md) => { c.t = md.mediaTime; c.at = performance.now(); el.requestVideoFrameCallback(on); };
+  el.requestVideoFrameCallback(on);
+  return c;
+}
+/** The media time of the frame on screen now, when the video says (else null). */
+function framePos(el, clock) {
+  const now = performance.now();
+  return clock.t == null || now - clock.at > 400 ? null : clock.t + ((now - clock.at) / 1000) * (el.playbackRate || 1);
+}
+/** Where a playing video is: currentTime, unless the video says it is still seeking well after the
+ *  editor last asked it to (or without being asked) while its frames come from elsewhere. */
+function playPos(el, clock) {
+  if (el._to != null) return el._to; // started, and about to be moved there (playFrom)
+  const ct = el.currentTime, now = performance.now();
+  if (!el.seeking || clock.t == null || now - clock.at > 400) return ct;
+  if (now - (el._seekAt ?? -1e9) < 1200) return ct; // a seek that is landing: where it was sent
+  const ft = framePos(el, clock);
+  return Math.abs(ft - ct) > 0.25 ? ft : ct;
+}
+/** Plays from t. A video with no frame yet (an iPhone loads nothing before the first play) is
+ *  started first and moved once it plays, muted until then if `quiet`. */
+function playFrom(el, t, quiet) {
+  const go = el._go = {}; // a newer play, or a pause, makes this one's wait moot
+  el._to = null;
+  if (el.readyState >= 2) {
+    if (Math.abs(el.currentTime - t) > 0.05) moveTo(el, t);
+    el.play().catch(() => {});
+    return;
+  }
+  if (quiet) el.muted = true;
+  el._to = t;
+  const loud = () => { if (quiet && el._go === go) el.muted = false; };
+  el.addEventListener('playing', () => {
+    if (el._go !== go) return;
+    el._to = null;
+    if (Math.abs(el.currentTime - t) > 0.05) moveTo(el, t);
+    if (el.seeking) el.addEventListener('seeked', loud, { once: true }); else loud();
+    setTimeout(loud, 1500);
+  }, { once: true });
+  el.addEventListener('pause', () => { if (el._go === go) { el._go = null; el._to = null; if (quiet) el.muted = false; } }, { once: true });
+  el.play().catch(() => { if (el._go === go) { el._go = null; el._to = null; if (quiet) el.muted = false; } });
+}
+// a media fragment makes Safari on iPhone show the first frame before anything plays
+const firstFrame = u => (u && !u.includes('#') ? u + '#t=0.001' : u);
+
 export function createEditor(api) {
   const $ = id => document.getElementById(id);
   const v = $('edVideo'), track = $('edTrack'), inner = $('edInner'), cv = $('edCanvas'), ov = $('edOver');
@@ -60,6 +125,16 @@ export function createEditor(api) {
       if (S[m].e <= t) lo = m + 1; else if (S[m].s > t) hi = m - 1; else return m;
     }
     return -1;
+  };
+  /** The part under t, which the keep / cut button changes: from the nearest edge of what stays,
+   *  or split the user made, on each side. */
+  const partAt = t => {
+    let a = 0, b = dur;
+    for (const x of [...shown().flatMap(g => [g.s, g.e]), ...api.splits()]) {
+      if (x <= t + 1e-6 && x > a) a = x;
+      if (x > t + 1e-6 && x < b) b = x;
+    }
+    return { s: a, e: b, kept: segAt(t) >= 0 };
   };
   const colors = () => {
     const g = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -134,6 +209,24 @@ export function createEditor(api) {
       ctx.strokeStyle = col.moss;
       ctx.stroke();
     }
+    // the part the keep / cut button changes, outlined; the user's splits, as lines
+    if (api.editable()) {
+      const pt = partAt(cur);
+      const x0 = Math.max(xa - 2, X(pt.s)), x1 = Math.min(xb + 2, X(pt.e));
+      if (x1 - x0 > 2) {
+        rr(ctx, x0 + 1, m0 + 1, x1 - x0 - 2, m1 - m0 - 2, 7);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = col.ink;
+        ctx.stroke();
+      }
+      ctx.fillStyle = col.ink;
+      for (const x of api.splits()) {
+        if (x < t0 || x > t1) continue;
+        const sx = Math.round(X(x));
+        ctx.fillRect(sx - 1, m0 - 3, 2, m1 - m0 + 6);
+        ctx.beginPath(); ctx.moveTo(sx - 5, m0 - 4); ctx.lineTo(sx + 5, m0 - 4); ctx.lineTo(sx, m0 + 2); ctx.closePath(); ctx.fill();
+      }
+    }
     // the waveform, one bar per pixel, dark green where it stays
     const db = api.db();
     if (db) {
@@ -175,8 +268,10 @@ export function createEditor(api) {
       rr(ctx, x0, s0, x1 - x0, s1 - s0, 3);
       ctx.fillStyle = col.red;
       ctx.fill();
-      ctx.setLineDash([4, 3]);
-      ctx.lineWidth = 1.5;
+      // the one the card asks about: a solid line; the others dashed
+      const asked = askRec && askRec.rec === d.rec;
+      ctx.setLineDash(asked ? [] : [4, 3]);
+      ctx.lineWidth = asked ? 2.5 : 1.5;
       ctx.strokeStyle = col.red;
       rr(ctx, x0, m0 + 1, x1 - x0, m1 - m0 - 2, 6);
       ctx.stroke();
@@ -355,7 +450,8 @@ export function createEditor(api) {
    *  scrubbing (Safari's fastSeek goes to the nearest key frame); a precise seek follows. */
   function seekTo(t, fast) {
     want = t;
-    if (seeking || v.readyState < 1) return;
+    // no frame yet: the seek waits for one (see 'loadeddata' below)
+    if (seeking || v.readyState < 2) return;
     seeking = true;
     const w = want;
     want = null;
@@ -367,7 +463,7 @@ export function createEditor(api) {
     };
     const guard = setTimeout(done, 500);
     v.addEventListener('seeked', done);
-    if (fast && typeof v.fastSeek === 'function') v.fastSeek(w); else v.currentTime = w;
+    moveTo(v, w, fast);
     if (fast) { clearTimeout(settle); settle = setTimeout(() => { if (v.paused && !drag) seekTo(cur, false); }, 180); }
   }
 
@@ -386,16 +482,14 @@ export function createEditor(api) {
     cur = clamp(a, 0, dur);
     stopAt = Math.min(dur, b);
     setLeft(cur * pps);
-    v.currentTime = cur;
-    v.play().catch(() => {});
+    want = null;
+    playFrom(v, cur);
   }
 
   function tick() {
     raf = 0;
     if (v.paused) return;
-    // while a seek is still landing, the playhead stays where it was sent
-    if (v.seeking) { raf = requestAnimationFrame(tick); return; }
-    const t = v.currentTime;
+    const t = playPos(v, vclock);
     if (stopAt != null && t >= stopAt) { v.pause(); stopAt = null; }
     cur = t;
     setLeft(t * pps);
@@ -417,9 +511,15 @@ export function createEditor(api) {
     const tg = $('edToggle');
     tg.textContent = api.t(k >= 0 ? 'removeHere' : 'addHere');
     tg.disabled = !on;
-    // from a moment before the stretch (jumps to a question start a second early) to just after it
-    const d = doubts.find(x => x.open && t >= x.s - 1.2 && t <= x.e + 0.6) || null;
-    if (d?.rec !== askRec?.rec || d?.open !== askRec?.open) ask(d);
+    $('edSplit').disabled = !on;
+    // the outlined part follows the playhead
+    if (on) queueDraw();
+    // the question under the playhead; else the next one, from a moment before it (jumps to a
+    // question start a second early), else the one just behind
+    const O = doubts.filter(x => x.open);
+    const d = O.find(x => t >= x.s && t <= x.e) || O.find(x => t >= x.s - 1.2 && t < x.s) || O.find(x => t > x.e && t <= x.e + 0.6) || null;
+    // (undefined: the card is out of date, after any change; null: no question here)
+    if (askRec === undefined || d?.rec !== askRec?.rec || d?.open !== askRec?.open) { ask(d); queueDraw(); }
   }
 
   /** Whisper's question for the stretch under the playhead. */
@@ -427,8 +527,12 @@ export function createEditor(api) {
     askRec = d;
     const box = $('edAsk');
     if (!d) { box.hidden = true; return; }
+    // which part: its time and its words, so that one question is not taken for the one before
+    const W = api.words().filter(w => w && (w.s + w.e) / 2 >= d.s && (w.s + w.e) / 2 <= d.e).map(w => w.w.trim()).filter(Boolean);
+    const said = W.length > 8 ? [...W.slice(0, 7), '…'].join(' ') : W.join(' ');
     box.replaceChildren(
       el('p', {}, api.t('askLang', { lang: api.t('lang.' + api.keep()) })),
+      el('p', { class: 'said' }, el('b', {}, mmss(d.s)), said ? ` “${said}”` : ''),
       el('div', { class: 'row' },
         el('button', { class: 'btn sm primary', type: 'button', onclick: () => api.answer(d.rec, true) }, api.t('keep')),
         el('button', { class: 'btn sm', type: 'button', onclick: () => api.answer(d.rec, false) }, api.t('cut')),
@@ -436,14 +540,16 @@ export function createEditor(api) {
     box.hidden = false;
   }
 
-  /** Keep the stretch under the playhead (the piece it is in, else a second each side), or cut it. */
+  /** Keeps the part under the playhead (outlined on the timeline), or cuts it. */
   function toggleHere() {
-    const k = segAt(cur);
-    if (k >= 0) { api.edit({ keep: false, s: segs[k].s, e: segs[k].e }); return; }
-    const p = api.pieceAt(cur);
-    const prev = segs.filter(g => g.e <= cur).at(-1), next = segs.find(g => g.s > cur);
-    const s = p ? p.s : Math.max(prev ? prev.e : 0, cur - 1), e = p ? p.e : Math.min(next ? next.s : dur, cur + 1);
-    api.edit({ keep: true, s: Math.max(0, s), e: Math.min(dur, e) });
+    const p = partAt(cur);
+    if (p.e - p.s > 0.05) api.edit({ keep: !p.kept, s: p.s, e: p.e });
+  }
+  /** Splits the part under the playhead in two there, so that each side can be kept or cut. */
+  function splitHere() {
+    const p = partAt(cur);
+    if (cur - p.s < 0.1 || p.e - cur < 0.1) return; // on an edge already
+    api.edit({ split: Math.round(cur * 100) / 100 });
   }
 
   /** To 1.2 s before the next (or previous) edge of a stretch, and play past it. */
@@ -492,7 +598,11 @@ export function createEditor(api) {
   track.addEventListener('pointerup', e => {
     if (tap && !tap.moved) {
       const r = track.getBoundingClientRect(), { t0 } = view();
-      userSeek(t0 + (e.clientX - r.left) / pps);
+      const tt = t0 + (e.clientX - r.left) / pps, y = e.clientY - cv.getBoundingClientRect().top;
+      // a tap on a piece's language (the strip under the waveform) switches it: kept or cut
+      const P = api.editable() && y >= LANE.strip[0] - 9 && y <= LANE.strip[1] + 9 ? api.pieces() : [];
+      const i = P.findIndex(p => p.s - 0.05 <= tt && tt <= p.e + 0.05);
+      if (i >= 0) { api.flip(i); userSeek(Math.max(0, P[i].s)); } else userSeek(tt);
     }
     tap = null;
   });
@@ -525,14 +635,15 @@ export function createEditor(api) {
     if (!v.paused) { v.pause(); return; }
     if (cur >= dur - 0.05) cur = 0;
     stopAt = null;
-    if (Math.abs(v.currentTime - cur) > 0.05) v.currentTime = cur;
-    v.play().catch(() => {});
+    want = null;
+    playFrom(v, cur);
   });
   $('edPrev').addEventListener('click', () => jumpCut(-1));
   $('edNext').addEventListener('click', () => jumpCut(1));
   $('edIn').addEventListener('click', () => setZoom(pps * 1.6));
   $('edOut').addEventListener('click', () => setZoom(pps / 1.6));
   $('edToggle').addEventListener('click', toggleHere);
+  $('edSplit').addEventListener('click', splitHere);
   $('edUndo').addEventListener('click', () => api.undo());
 
   const playBtn = () => {
@@ -540,10 +651,16 @@ export function createEditor(api) {
     b.classList.toggle('playing', !v.paused);
     b.setAttribute('aria-label', api.t(v.paused ? 'play' : 'pause'));
   };
-  v.addEventListener('play', () => { preview.pause(); playBtn(); if (!raf) raf = requestAnimationFrame(tick); });
+  const vclock = frameClock(v);
+  const keepUp = () => { if (!v.paused && !raf) raf = requestAnimationFrame(tick); };
+  v.addEventListener('play', () => { preview.pause(); playBtn(); keepUp(); });
+  // if the loop above ever stops while the video plays, these start it again
+  v.addEventListener('playing', keepUp);
+  v.addEventListener('timeupdate', keepUp);
   v.addEventListener('pause', () => { playBtn(); frameUI(cur); });
-  // iOS shows a video black until it is asked for a frame: a seek asks for one
-  v.addEventListener('loadedmetadata', () => { if (!dur) { dur = v.duration; layout(); } seekTo(want ?? Math.max(cur, 0.001), false); });
+  v.addEventListener('loadedmetadata', () => { if (!dur) { dur = v.duration; layout(); } });
+  // the first frame is in: a seek that waited for it goes now
+  v.addEventListener('loadeddata', () => { if (v.paused && (want ?? cur) > 0.05) seekTo(want ?? cur, false); });
   new ResizeObserver(() => layout()).observe(track);
 
   // ---------------------------------------------------------------- the preview of the cut
@@ -563,7 +680,8 @@ export function createEditor(api) {
       btn.setAttribute('aria-label', api.t(pv.paused ? 'play' : 'pause'));
       btn.disabled = bar.disabled = !P.length;
     };
-    const prime = () => { if (!primed && P.length && pv.readyState >= 1) { primed = true; pv.currentTime = P[0].s; } };
+    // the first frame of the cut, once the video has frames (a seek before that can get stuck)
+    const prime = () => { if (!primed && P.length && pv.paused && pv.readyState >= 2) { primed = true; if (P[0].s > 0.05) moveTo(pv, P[0].s); } };
     function set(S) {
       // stretches less than a few frames apart play as one
       P = [];
@@ -573,8 +691,8 @@ export function createEditor(api) {
       total = acc;
       if (!pv.paused) {
         // carry on from the same moment, or from the next stretch if it was just cut
-        const t = pv.currentTime, i = P.findIndex(g => g.e > t + 0.01);
-        if (i < 0) { pv.pause(); T = total; } else { k = i; if (t < P[i].s) pv.currentTime = P[i].s; }
+        const t = playPos(pv, pclock), i = P.findIndex(g => g.e > t + 0.01);
+        if (i < 0) { pv.pause(); T = total; } else { k = i; if (t < P[i].s) moveTo(pv, P[i].s); }
       } else { T = Math.min(T, total); prime(); }
       $('outPrev').classList.toggle('empty', !P.length);
       labels();
@@ -582,15 +700,23 @@ export function createEditor(api) {
     function ptick() {
       praf = 0;
       if (pv.paused) return;
-      const g = P[k], t = pv.currentTime;
-      if (!g) { pv.pause(); return; }
-      if (t >= g.e - 0.03) {
-        k++;
-        if (k >= P.length) { pv.pause(); T = total; labels(); return; }
-        pv.currentTime = P[k].s;
-        T = P[k].t0;
-      } else if (t < g.s - 0.3) pv.currentTime = g.s;
-      else T = g.t0 + Math.max(0, t - g.s);
+      // a jump over a cut that is still landing: the time stays where it was sent, and nothing is heard
+      if (pv.seeking && performance.now() - (pv._seekAt ?? -1e9) < 1000) { pv.muted = true; labels(); praf = requestAnimationFrame(ptick); return; }
+      // started, not moved into its stretch yet (muted by playFrom until it is)
+      if (pv._to != null) { labels(); praf = requestAnimationFrame(ptick); return; }
+      const t = playPos(pv, pclock);
+      let g = P[k];
+      if (!g || t >= g.e - 0.03 || t < g.s - 0.3) {
+        // out of its stretch: on to the one the video is in, else over the cut to the next one
+        const j = P.findIndex(x => x.e - 0.03 > t);
+        if (j < 0) { pv.pause(); T = total; labels(); return; }
+        k = j; g = P[j];
+        if (t < g.s - 0.05) { moveTo(pv, g.s); T = g.t0; } else T = g.t0 + (t - g.s);
+      } else T = g.t0 + Math.max(0, t - g.s);
+      // only what stays is heard: muted while the frame on screen is outside its stretch (a jump
+      // over a cut that has not landed yet)
+      const ft = pv.seeking ? framePos(pv, pclock) ?? t : t;
+      pv.muted = !(ft >= g.s - 0.08 && ft <= g.e + 0.05);
       labels();
       praf = requestAnimationFrame(ptick);
     }
@@ -600,26 +726,30 @@ export function createEditor(api) {
       if (T >= total - 0.05) T = 0;
       const p = at(T);
       k = p.i;
-      pv.currentTime = p.t;
-      pv.play().catch(() => {});
+      // muted until it is in the stretch, so no cut moment is heard first
+      playFrom(pv, p.t, true);
     });
     bar.addEventListener('input', () => {
       if (!P.length) return;
       T = (bar.value / 1000) * total;
       const p = at(T);
       k = p.i;
-      pv.currentTime = p.t;
+      if (pv.readyState >= 2) moveTo(pv, p.t);
       labels();
     });
-    pv.addEventListener('play', () => { v.pause(); labels(); if (!praf) praf = requestAnimationFrame(ptick); });
-    pv.addEventListener('pause', labels);
-    pv.addEventListener('loadedmetadata', prime);
+    const pclock = frameClock(pv);
+    const pfollow = () => { if (!pv.paused && !praf) praf = requestAnimationFrame(ptick); };
+    pv.addEventListener('play', () => { v.pause(); labels(); pfollow(); });
+    pv.addEventListener('playing', pfollow);
+    pv.addEventListener('timeupdate', pfollow);
+    pv.addEventListener('pause', () => { pv.muted = false; labels(); });
+    pv.addEventListener('loadeddata', prime);
     return {
       set, pause: () => pv.pause(),
-      load: url => { pv.src = url; primed = false; T = 0; P = []; total = 0; labels(); },
+      load: url => { pv.src = firstFrame(url); primed = false; T = 0; P = []; total = 0; labels(); },
       // gives back the decoder, keeping the place: back() picks up where it was
       free: () => { pv.pause(); pv.removeAttribute('src'); pv.load(); primed = false; T = 0; k = 0; labels(); },
-      back: url => { if (!pv.getAttribute('src')) { pv.src = url; } },
+      back: url => { if (!pv.getAttribute('src')) { pv.src = firstFrame(url); } },
     };
   })();
 
@@ -630,7 +760,7 @@ export function createEditor(api) {
     /** A new video. */
     load(u, duration) {
       url = u; freed = false;
-      v.src = url;
+      v.src = firstFrame(url);
       dur = duration || 0;
       cur = 0; segs = []; doubts = []; wave = null; askRec = undefined; stopAt = null;
       pps = 60;
@@ -653,8 +783,8 @@ export function createEditor(api) {
     show() {
       if (freed && url) {
         freed = false;
-        v.src = url;
-        v.addEventListener('loadedmetadata', () => seekTo(cur), { once: true });
+        v.src = firstFrame(url);
+        want = cur; // the place it was: 'loadeddata' goes back there
         preview.back(url);
       }
       col = null; layout(); frameUI(cur); playBtn();
@@ -669,9 +799,12 @@ export function createEditor(api) {
     },
     /** Jumps to the next question Whisper has, and plays it. */
     nextDoubt() {
-      const open = doubts.filter(d => d.open);
+      const open = doubts.filter(d => d.open).sort((a, b) => a.s - b.s);
       const d = open.find(x => x.s > cur + 0.3) || open[0];
-      if (d) listen(d.s - 1, d.e + 1);
+      if (!d) return;
+      listen(d.s - 1, d.e + 1);
+      // the card and the timeline above it, on screen (on a phone they are below the count)
+      setTimeout(() => { const box = $('edAsk'); if (!box.hidden) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, 400);
     },
   };
 }

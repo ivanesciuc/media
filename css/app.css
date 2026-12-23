@@ -257,8 +257,11 @@ input[type=range] { width: 200px; accent-color: var(--emer); height: 32px; }
 .ed-h::after { content: ''; position: absolute; left: 14px; width: 2px; top: 22px; height: 18px; border-radius: 1px; background: rgba(255, 255, 255, .9); }
 .ed-h.active::before, .ed-h:focus-visible::before { background: var(--deep); transform: scaleX(1.25); }
 .ed-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.ed-tools .btn { gap: 6px; }
 .ed-ask { border: 1.5px solid color-mix(in srgb, var(--red) 35%, transparent); background: color-mix(in srgb, var(--red) 7%, var(--card)); border-radius: 12px; padding: 12px 14px; display: grid; gap: 10px; animation: popIn .18s var(--ez); }
 .ed-ask p { margin: 0; font: 600 15px/1.35 var(--sans); color: var(--red); }
+.ed-ask p.said { font: 500 14px/1.4 var(--sans); color: var(--ink); margin-top: -4px; overflow-wrap: anywhere; }
+.ed-ask p.said b { font: 600 13px/1 var(--sans); font-variant-numeric: tabular-nums; color: var(--red); margin-right: 2px; }
 .livebar .count { cursor: pointer; }
 
 /* the preview of the final video: only what stays, one stretch after the other */

@@ -273,6 +273,8 @@ function go(i) {
   rail();
   if (i === 1) renderLangs();
   if (i === 2) { renderLive(); requestAnimationFrame(() => editor?.show()); } else editor?.pause();
+  // the pill: hidden on the review step, back on the others while there is news
+  if (i === 2) $('#status').hidden = true; else if (S.stKey && S.stKey !== 'ready') status(S.stKey, S.stF);
   if (i === 3) renderFormats();
   if (i === 4) renderSummary();
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -284,7 +286,8 @@ function status(key, f) {
   const box = $('#status');
   const downloading = S.dl != null && S.dl < 1;
   if (S.step === 2) liveMeta();
-  if (!key && !downloading) { box.hidden = true; return; }
+  // the review step says the same in its own line, and the pill would cover its timeline
+  if ((!key && !downloading) || S.step === 2) { box.hidden = true; return; }
   // while the speech model downloads, that is the news
   if (downloading && key !== 'ready' && key !== 'waitLang' && key !== 'waitLangs') { key = 'model'; f = S.dl; }
   // downloaded (or cached) but still starting up: on a phone this can take a while
@@ -559,8 +562,10 @@ function liveMeta() {
       : S.stKey === 'lid' && !S.modelReady ? t('st.modelInit')
         : S.stKey === 'lid' && S.stF != null ? t('st.lid', { p: pct(S.stF) }) : t('liveWait');
   }
-  else if (!S.asrDone) state = t('liveOn', { i: S.asrK + 1 > S.asrN && S.asrN ? S.asrN : S.asrK + 1, n: S.asrN || '…' });
+  else if (!S.asrDone) state = S.asrN ? t('liveOn', { i: Math.min(S.asrK + 1, S.asrN), n: S.asrN }) : t('liveStart');
   else state = t('liveDone');
+  // a speech worker that stopped and is taking over again
+  if (S.stKey === 'retry') state = t('st.retry');
   const n = openDoubts();
   box.replaceChildren(...[
     el('span', { class: `state${S.asrDone ? ' done' : ''}` }, state),
@@ -808,11 +813,45 @@ function resolveWord(rec, text) {
 }
 
 /** Keep or cut: a whole piece whose language is in doubt, or words at a hand-off. */
+// Every change the user makes on the review step goes into S.ops, which Undo takes back one at a
+// time: the editor's {keep, s, e} stretches and {split} points, and {dec} for answers to Whisper's
+// questions and pieces switched on the timeline (a list of what each changed, and from what).
+const spanOf = d => (d.kind === 'lang' ? S.pieces[d.piece] : { s: S.words[d.from].s, e: S.words[d.to].e });
+const isOpen = d => (d.kind === 'edge' ? d.keep == null : S.langDec[d.piece] == null);
+const markRec = (rec, keep) => { rec?.el?.classList.toggle('ok', keep === true); rec?.el?.classList.toggle('cut', keep === false); };
+const langRec = i => S.doubts.find(d => d.kind === 'lang' && d.piece === i);
+/** Keep (true) or cut (false) for questions ({rec}) or pieces ({piece}), as one step to undo. */
+function decide(list) {
+  const op = { dec: [] };
+  for (const [x, keep] of list) {
+    if (x.rec?.kind === 'edge') {
+      op.dec.push({ rec: x.rec, was: x.rec.keep });
+      x.rec.keep = keep;
+      markRec(x.rec, keep);
+    } else {
+      const i = x.rec ? x.rec.piece : x.piece;
+      op.dec.push({ piece: i, was: S.langDec[i] });
+      S.langDec[i] = keep;
+      markRec(langRec(i), keep);
+    }
+  }
+  S.ops.push(op);
+}
+function undoDec(op) {
+  for (const d of [...op.dec].reverse()) {
+    if (d.rec) { d.rec.keep = d.was; markRec(d.rec, d.was); }
+    else {
+      if (d.was == null) delete S.langDec[d.piece]; else S.langDec[d.piece] = d.was;
+      markRec(langRec(d.piece), d.was);
+    }
+  }
+}
+/** The answer to one of Whisper's questions. Other open questions on the same moment (a piece and
+ *  a word in it) get the same answer: it is the same question. */
 function resolveKeep(rec, keep) {
-  if (rec.kind === 'edge') rec.keep = keep;
-  else S.langDec[rec.piece] = keep;
-  rec.el?.classList.toggle('ok', keep);
-  rec.el?.classList.toggle('cut', !keep);
+  const a = spanOf(rec);
+  const same = S.doubts.filter(d => d !== rec && d.kind !== 'word' && isOpen(d) && (b => b.s < a.e && b.e > a.s)(spanOf(d)));
+  decide([rec, ...same].map(d => [{ rec: d }, keep]));
   closePop();
   liveMeta();
   changed();
@@ -846,8 +885,11 @@ function editorApi() {
       : { rec: d, s: S.words[d.from].s, e: S.words[d.to].e, open: d.keep == null })),
     answer: (rec, keep) => resolveKeep(rec, keep),
     pieceAt: tm => S.pieces?.find(p => p.s <= tm && tm <= p.e) || null,
+    // a tap on a piece's language: it switches between kept and cut
+    flip: i => { decide([[{ piece: i }, !keptPiece(i)]]); liveMeta(); changed(); },
+    splits: () => S.ops.filter(o => o.split != null).map(o => o.split),
     edit: op => { S.ops.push(op); changed(); },
-    undo: () => { S.ops.pop(); changed(); },
+    undo: () => { const op = S.ops.pop(); if (op?.dec) { undoDec(op); liveMeta(); } changed(); },
     canUndo: () => S.ops.length > 0,
   };
 }
@@ -1034,4 +1076,4 @@ else {
   send({ type: 'load', device: DEVICE, size: SIZE }).catch(e => console.warn('speech', e));
   ffmpegLoad().catch(e => console.warn('ffmpeg', e));
 }
-window.__te = S; // for tests
+window.__te = S; window.__blocks = () => (S.cal && S.keep && S.pieces ? blocksNow() : []); // for tests

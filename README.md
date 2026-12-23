@@ -24,16 +24,31 @@ server, no account and no cost to the person using it or to whoever hosts the pa
    timeline has a fixed playhead in the middle; swipe it (or drag with a mouse) to scrub, tap to
    jump, pinch or use − and + to zoom. Each stretch that stays is green with a grip at each end:
    drag a grip to make the stretch longer or shorter, and it plays the moment around the new
-   edge. Under the playhead, *Incluir este trecho* / *Cortar este trecho* adds or cuts the whole
-   piece there; ⏮ ⏭ jump to the previous and next cut and play it; *Desfazer* undoes. The
-   waveform, the language of each piece and the words Whisper heard are drawn on the timeline.
+   edge. The waveform, the language of each piece and the words Whisper heard are drawn on the
+   timeline. Anything can be kept or cut, not only what Whisper asks about:
+   - tap a piece's language (the label under the waveform) and that piece switches between kept
+     and cut;
+   - the part under the playhead is outlined, from the nearest edge on each side; *Manter esta
+     parte* / *Cortar esta parte* keeps or cuts all of it, and ✂ *Dividir* splits it at the
+     playhead first, so that only one side changes (split twice to pick out a stretch);
+   - ⏮ ⏭ jump to the previous and next cut and play it; *Desfazer* takes back the last change,
+     answers to the questions included.
+
    Below, the **preview of the final video** plays only the stretches that stay, one after the
-   other, so you can scroll down, watch, go back up and adjust until it is right.
+   other, so you can scroll down, watch, go back up and adjust until it is right. The MP4 is
+   made from the same cut.
+
+   Both players read where the video is from the frames it shows (`requestVideoFrameCallback`)
+   and only seek once a video has a frame. Safari on iPhone, asked to seek before that, can leave
+   the seek hanging while the video plays: the timeline then stood still, and the preview never
+   jumped over the cut parts, so it looked unedited. A `#t=0.001` on the video's address makes
+   Safari show the first frame before anything plays.
 
    The cut fills in while Whisper is still listening (one window of about 28 s at a time), and
    the edits sit on top of it. Whisper's own questions are red on the timeline (and counted in the
    bar above it, a tap goes to the next one); at the playhead a card asks *este trecho é em
-   Português?* with keep or cut:
+   Português?*, with the time and the words of that part, and keep or cut. An answer also
+   settles any other open question on the same moment. The questions are:
    - a phrase whose language is in doubt. Pieces Whisper can settle itself are not asked: if the
      kept language's words came out sure (two or more, geometric mean ≥ 0.85) the piece stays, and
      if none were heard it goes;
@@ -108,7 +123,10 @@ tablets the page:
 Tested in Playwright's WebKit with an iPhone profile and its memory capped at 2 GB: a 55-second
 video and a 15-minute video went through to the finished MP4 under the cap. With the speech worker
 made to crash at each stage (five crashes in one run) the 55-second video gave the same questions
-and the same MP4, byte for byte, as without them.
+and the same MP4, byte for byte, as without them. The review step's tools (split, keep / cut a
+part, a tap on a language, answers and their undo) are tested in Chromium and WebKit, and a video
+made after editing is as long as the edited cut. Playback is tested in Chromium with Safari's
+hanging seek imitated (WebKit on Linux cannot play these videos).
 
 **Browsers:** tested in Chrome on a computer (Edge and Brave use the same engine) and in WebKit,
 the engine of Safari, on an iPhone profile. Firefox 130+ has the features it needs (WebCodecs,
