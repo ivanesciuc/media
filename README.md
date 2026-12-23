@@ -35,24 +35,41 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 | part | does | runs on |
 |---|---|---|
 | `js/segment.js` | speech regions and short pieces from the audio energy | worker |
-| `js/asr-core.js` | Whisper small (transformers.js): language of each piece, the kept language's words with timings, how sure it was of each word, and its best other reading | worker (WebGPU when it has fp16, else wasm) |
+| `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word, and its best other reading | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
 | `js/analyze.js` | calibrates the language scores on the video itself, groups the doubtful words, builds the cut, finds the quiet point at each hand-off | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
-| `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux | page |
+| `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux, streamed into a file in the site's private storage where the browser allows it (else built in memory) | page |
 | `js/app.js`, `js/i18n.js`, `css/app.css` | the page, in PT, EN and ES | page |
 
 `coi.js` and `sw.js` add the cross-origin isolation headers GitHub Pages cannot send, so the
-speech model can use several threads (about twice as fast).
+speech model can use several threads (about twice as fast). Safari refuses a module script from a
+CDN inside an isolated worker, which stopped the speech worker on iPhones and Macs: so the worker
+downloads Transformers.js and imports it from a blob of its own, and ONNX Runtime's engine is
+served from this repo (`vendor/ort/`).
 
-The first visit downloads the speech model (Whisper small, about 250 MB; 320 MB on WebGPU) and
-ffmpeg (about 32 MB). The browser keeps them, so later visits start at once. The smaller Whisper
-base was dropped: on interpreted sermons it put about twice as many pieces in the wrong language.
+The first visit downloads the speech model and ffmpeg (about 7 MB compressed); the browser keeps
+them, so later visits start at once. On computers the model is Whisper small (about 250 MB; 320 MB
+on WebGPU). Phones get Whisper base (about 80 MB): it puts about twice as many pieces in the wrong
+language and marks more words red, but small does not fit in a phone's memory.
 
-**Browsers:** built and tested in Chrome on a computer (Edge and Brave use the same engine). Safari
-16.4+ and Firefox 130+ have the features it needs (WebCodecs, module workers) but have not
-been tested yet. On a phone, keep clips short: the speech model needs a lot of memory. A browser
-without WebCodecs gets a message on the first screen instead of a broken page.
+**Phones.** A browser tab on an iPhone gets about 2 GB before iOS closes it, so on phones and
+tablets the page:
+
+- restarts the speech worker every 120 pieces of the language step and after every transcript
+  window (ONNX Runtime's memory only grows while a worker lives; a restart costs a few seconds);
+- closes ffmpeg once the audio is read, and both ffmpeg and the speech worker before the video is
+  encoded;
+- streams the output into a file instead of memory (Safari 26 and later);
+- keeps the screen on while it works (the page must stay open and in front).
+
+Tested in Playwright's WebKit with an iPhone profile and its memory capped at 2 GB: a 55-second
+video and a 15-minute video went through to the finished MP4 under the cap.
+
+**Browsers:** tested in Chrome on a computer (Edge and Brave use the same engine) and in WebKit,
+the engine of Safari, on an iPhone profile. Firefox 130+ has the features it needs (WebCodecs,
+module workers) but has not been tested. A browser without WebCodecs gets a message on the first
+screen instead of a broken page.
 
 ## Working on it
 
@@ -77,8 +94,9 @@ The page itself is drawn in the kit's `sage_forest` palette
 ## Credits and licences
 
 - Speech: [Whisper](https://github.com/openai/whisper) (MIT) through
-  [transformers.js](https://github.com/huggingface/transformers.js) (Apache-2.0), ONNX models by
-  `onnx-community` on Hugging Face.
+  [transformers.js](https://github.com/huggingface/transformers.js) (Apache-2.0) and
+  [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (MIT, its wasm vendored in
+  `vendor/ort/`), ONNX models by `onnx-community` on Hugging Face.
 - Audio: [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm) (MIT wrapper, vendored in
   `vendor/ffmpeg/`; the core bundles FFmpeg, LGPL/GPL).
 - Video: [mediabunny](https://github.com/Vanilagy/mediabunny) (MPL-2.0).

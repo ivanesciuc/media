@@ -267,6 +267,7 @@ input[type=range] { width: 200px; accent-color: var(--emer); height: 32px; }
 .result video { display: block; width: auto; height: auto; max-width: 100%; max-height: 72vh; background: var(--c-forest_ink); border-radius: 14px; box-shadow: var(--shadow); }
 .actions { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .error { background: var(--clayBg); border: 1px solid var(--clayLine); color: var(--clayD); border-radius: 12px; padding: 16px 20px; margin-top: 22px; font: 500 16px/1.5 var(--sans); }
+.error .detail { display: block; margin-top: 8px; font: 400 12px/1.4 var(--sans); opacity: .75; overflow-wrap: anywhere; }
 
 .foot { border-top: 1px solid var(--line); padding: 28px 0 40px; font: 400 14px/1.6 var(--sans); color: var(--mut); }
 

@@ -3,13 +3,21 @@
 // language. The transcript goes out window by window: first the words, then which of them Whisper
 // was unsure about, then other spellings for those, so the page can show the text while the rest
 // is still being heard. Nothing here waits for the user.
-import * as T from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+// On phones the page closes this worker now and then and starts a new one (the memory ONNX Runtime
+// takes never shrinks while the worker lives), so the audio can be handed back and given again, and
+// the language and transcript requests can cover just part of the video.
+// Safari refuses a module script from a CDN inside an isolated worker (even with CORS and CORP
+// headers), but not data: so Transformers.js is downloaded (a CORS request, which isolation allows)
+// and imported from a blob of this page's own, and ONNX Runtime's engine comes from this site.
 import { speechRegions, splitPieces } from './segment.js';
 import { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives } from './asr-core.js';
 import { weakGroups } from './analyze.js';
+const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
+const T = await import(URL.createObjectURL(new Blob([await (await fetch(TF)).blob()], { type: 'text/javascript' })));
 
 T.env.allowLocalModels = false;
 T.env.useBrowserCache = true;
+T.env.backends.onnx.wasm.wasmPaths = new URL('../vendor/ort/', import.meta.url).href;
 
 let audio = null, seg = null, W = null, loading = null;
 const cancelled = new Set();
@@ -27,7 +35,7 @@ async function pickDevice(want) {
   return { device: 'wasm', f16: false };
 }
 
-function ensureModel(want = 'auto') {
+function ensureModel(want = 'auto', size = 'small') {
   loading ??= (async () => {
     const { device, f16 } = await pickDevice(want);
     const files = new Map();
@@ -40,7 +48,7 @@ function ensureModel(want = 'auto') {
       }
     };
     const t0 = performance.now();
-    W = await loadWhisper(T, device, onProgress, f16);
+    W = await loadWhisper(T, device, onProgress, f16, size);
     post('model', { device: W.device, seconds: (performance.now() - t0) / 1000 });
     return W;
   })();
@@ -54,6 +62,8 @@ self.onmessage = ({ data: m }) => {
   // a cancel must reach the job that is running now
   if (m.type === 'audio') { handle(m); return; }
   if (m.type === 'cancel') { cancelled.add(m.id); return; }
+  // the audio of the worker before this one, so its requests can go on here
+  if (m.type === 'restore') { audio = m.audio; seg = m.seg; return; }
   chain = chain.then(() => handle(m));
 };
 
@@ -61,7 +71,12 @@ async function handle(m) {
   try {
     check(m.id);
     if (m.type === 'load') {
-      await ensureModel(m.device);
+      await ensureModel(m.device, m.size);
+    } else if (m.type === 'give') {
+      // the page is about to close this worker: the audio goes back (moved, not copied)
+      const a = audio;
+      audio = null;
+      self.postMessage({ type: 'given', audio: a, seg }, a ? [a.buffer] : []);
     } else if (m.type === 'audio') {
       audio = m.audio;
       const r = speechRegions(audio);
@@ -69,16 +84,21 @@ async function handle(m) {
       seg = { db: r.db, pieces };
       post('pieces', { pieces, db: r.db, duration: audio.length / 16000 });
     } else if (m.type === 'lid') {
-      await ensureModel(m.device);
+      await ensureModel(m.device, m.size);
       const t0 = performance.now();
-      const probs = await lidPieces(W, audio, seg.pieces, m.langs, f => { check(m.id); post('progress', { stage: 'lid', f }); });
-      post('lid', { id: m.id, probs, seconds: (performance.now() - t0) / 1000 });
+      // pieces [from, to) of the whole list; the progress is of the whole list
+      const n = seg.pieces.length, from = m.from ?? 0, to = Math.min(n, m.to ?? n);
+      const probs = await lidPieces(W, audio, seg.pieces.slice(from, to), m.langs,
+        f => { check(m.id); post('progress', { stage: 'lid', f: (from + f * (to - from)) / n }); });
+      post('lid', { id: m.id, probs, from, seconds: (performance.now() - t0) / 1000 });
     } else if (m.type === 'transcribe') {
-      await ensureModel(m.device);
+      await ensureModel(m.device, m.size);
       const wins = packWindows(audio, m.blocks.map((b, i) => ({ ...b, i })));
       const t0 = performance.now();
-      let base = 0;
-      for (let k = 0; k < wins.length; k++) {
+      // windows [k0, k1); `base` = how many words the windows before k0 had
+      const k0 = m.k0 ?? 0, k1 = Math.min(wins.length, m.k1 ?? wins.length);
+      let base = m.base ?? 0;
+      for (let k = k0; k < k1; k++) {
         const win = wins[k];
         const from = win.map[0].s, last = win.map.at(-1), to = last.s + (last.p1 - last.p0);
         const { words, texts } = await transcribeWindow(W, win, m.lang);
@@ -96,7 +116,7 @@ async function handle(m) {
         delete ctx.hs;
         base += words.length;
       }
-      post('transcribed', { id: m.id, seconds: (performance.now() - t0) / 1000 });
+      post('transcribed', { id: m.id, seconds: (performance.now() - t0) / 1000, next: k1 < wins.length ? k1 : null, base });
     }
   } catch (e) {
     if (e?.cancelled != null) post('cancelled', { id: e.cancelled, req: m.type });
@@ -105,3 +125,6 @@ async function handle(m) {
     if (m.id != null) cancelled.delete(m.id);
   }
 }
+
+// messages that arrive while the imports above are still loading are lost: say when ready
+post('hello');

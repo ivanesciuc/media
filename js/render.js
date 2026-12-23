@@ -3,7 +3,7 @@
 // Audio comes from ffmpeg.wasm (masterAudio) and is muxed in as already-encoded AAC packets.
 import {
   Input, BlobSource, ALL_FORMATS, VideoSampleSink, EncodedPacketSink, Output, Mp4OutputFormat,
-  BufferTarget, CanvasSource, EncodedAudioPacketSource, canEncodeVideo,
+  BufferTarget, StreamTarget, CanvasSource, EncodedAudioPacketSource, canEncodeVideo,
 } from 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.8/dist/bundles/mediabunny.min.mjs';
 import { Compositor } from './compositor.js';
 
@@ -57,16 +57,49 @@ export async function canEncode(W, H) {
   return canEncodeVideo('avc', { width: W, height: H, bitrate: 8e6 });
 }
 
+// ------------------------------------------------------------------------------- where the file goes
+
+const OUT = 'media-out-';
+
+/** A new file in the site's private storage to stream the output into, when the browser can
+ *  (Safari 26, Chrome, Edge, Firefox): a long video then never has to fit in memory, which on a
+ *  phone it wouldn't. Null when it can't (older Safari, private browsing): the file is built in memory. */
+async function diskFile() {
+  try {
+    if (typeof FileSystemFileHandle === 'undefined' || !('createWritable' in FileSystemFileHandle.prototype)) return null;
+    const dir = await navigator.storage.getDirectory();
+    const name = OUT + Date.now() + '.mp4';
+    const handle = await dir.getFileHandle(name, { create: true });
+    return { dir, name, handle, writable: await handle.createWritable() };
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Deletes the output files this site left in its private storage, except `keep`. */
+export async function tidyOutputs(keep) {
+  try {
+    const dir = await navigator.storage.getDirectory();
+    for await (const name of dir.keys()) {
+      if (name.startsWith(OUT) && name !== keep) await dir.removeEntry(name).catch(() => {});
+    }
+  } catch (e) { /* no private storage here */ }
+}
+
 /**
  * Renders the cut. segs = [{s, e, frames, t0}] (source seconds, frame-aligned at fps);
- * frame = {mode, x, y, zoom}; m4a = mastered audio bytes | null. Returns a Blob (video/mp4).
+ * frame = {mode, x, y, zoom}; m4a = mastered audio bytes | null. Returns {blob, name}: the video
+ * (a File in the site's private storage when it could be streamed there, `name` its file name).
  */
 export async function render({ src, segs, W, H, fps, frame, m4a, onProgress, signal }) {
   const comp = new Compositor(W, H);
   const up = canvas(src.W, src.H);
   const uctx = up.getContext('2d', { alpha: false });
   const bitrate = Math.max(2.5e6, 8e6 * (W * H) / (1080 * 1920) * (fps / 30));
-  const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
+  const disk = await diskFile();
+  const output = disk
+    ? new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(disk.writable, { chunked: true, chunkSize: 2 ** 22 }) })
+    : new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
   const vsrc = new CanvasSource(comp.out, { codec: 'avc', bitrate, keyFrameInterval: 2, latencyMode: 'quality' });
   output.addVideoTrack(vsrc, { frameRate: fps });
   let audio = null;
@@ -97,7 +130,11 @@ export async function render({ src, segs, W, H, fps, frame, m4a, onProgress, sig
   const t0 = performance.now();
   let i = 0;
   for await (const s of sink.samplesAtTimestamps(times)) {
-    if (signal?.aborted) { await output.cancel(); throw Object.assign(new Error('canceled'), { code: 'abort' }); }
+    if (signal?.aborted) {
+      await output.cancel();
+      if (disk) await disk.dir.removeEntry(disk.name).catch(() => {});
+      throw Object.assign(new Error('canceled'), { code: 'abort' });
+    }
     if (s) { s.draw(uctx, 0, 0, src.W, src.H); s.close(); }
     const t = i / fps;
     comp.frame(up, frame, src.W, src.H);
@@ -111,7 +148,8 @@ export async function render({ src, segs, W, H, fps, frame, m4a, onProgress, sig
   }
   await pump(Infinity);
   await output.finalize();
-  return new Blob([output.target.buffer], { type: 'video/mp4' });
+  if (disk) return { blob: await disk.handle.getFile(), name: disk.name };
+  return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), name: null };
 }
 
 /** Draws one framed frame (for the format picker). */

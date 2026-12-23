@@ -8,8 +8,8 @@
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
 import { calibrate, buildBlocks, refineBlocks, timeline, weakGroups } from './analyze.js';
-import { ffmpegLoad, audio16k, masterAudio } from './ffmpeg.js';
-import { openVideo, grabFrames, render, still, outFps, canEncode } from './render.js';
+import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
+import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -25,7 +25,7 @@ const el = (tag, attrs = {}, ...kids) => {
 const mmss = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`; };
 const human = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`);
 const pct = f => `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
-const MB = { webgpu: 322, wasm: 249 };
+const MB = { webgpu: 322, wasm: 249, phone: 78 }; // speech model download, in MB
 const LANGS = ['pt', 'en', 'es'];
 const WEAK = 0.4; // words Whisper gave less probability than this are shown as doubts
 const SURE = 0.85; // a piece in doubt whose words all came out this sure is in the kept language
@@ -44,10 +44,18 @@ let t = makeT(S.ui);
 
 // ------------------------------------------------------------------------------- speech worker
 
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+// Phones and tablets: a browser tab there gets about 2 GB. So the smaller model on the CPU, the
+// speech worker restarted between parts of the work (ONNX Runtime's memory never shrinks while a
+// worker lives) and put away, with ffmpeg, before the video is made.
+const PHONE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const SIZE = PHONE ? 'base' : 'small', DEVICE = PHONE ? 'wasm' : 'auto';
+const LID_BATCH = 120; // pieces per worker on phones
+
+let worker = null, hello = null, parked = null, waking = null, workerErr = null;
 const waits = [];
-worker.onmessage = ({ data: m }) => {
-  if (m.type === 'download') { S.dl = m.total ? m.loaded / m.total : 0; status(S.stKey, S.stF); }
+function onWorkerMsg({ data: m }) {
+  // a restarted worker reads the model back from the browser's cache: that is no download
+  if (m.type === 'download') { if (!S.modelReady) { S.dl = m.total ? m.loaded / m.total : 0; status(S.stKey, S.stF); } }
   else if (m.type === 'model') { S.device = m.device; S.dl = 1; S.modelReady = true; status(S.stKey, S.stF); }
   else if (m.type === 'progress') status(m.stage, m.f);
   else if (m.type === 'words') onWords(m);
@@ -62,23 +70,79 @@ worker.onmessage = ({ data: m }) => {
       waits.splice(i, 1);
     } else if (w.type === m.type && (w.id == null || w.id === m.id)) { w.res(m); waits.splice(i, 1); }
   }
-};
-// the worker itself stopped (on a phone, most likely out of memory): say so instead of waiting forever
-let workerErr = null;
-worker.onerror = e => {
+}
+// the worker itself stopped (its scripts didn't load, or it crashed): say so instead of waiting forever
+function onWorkerErr(e) {
   e.preventDefault?.();
-  const err = workerErr = Object.assign(new Error(e.message || 'worker'), { code: 'worker' });
+  const err = workerErr = Object.assign(new Error(e.message || 'the speech worker stopped'), { code: 'worker' });
   waits.splice(0).forEach(w => w.rej(err));
   status(null);
   fail(err, 'worker');
-};
+}
+function spawn() {
+  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = onWorkerMsg;
+  worker.onerror = onWorkerErr;
+  // messages sent before the worker says hello would be lost
+  hello = new Promise((res, rej) => waits.push({ type: 'hello', req: 'hello', res, rej }));
+}
+/** The worker, ready for messages: started again, with the audio it had, if it was put away. */
+function awake() {
+  if (worker && !parked) return hello;
+  return waking ??= (async () => {
+    if (!worker) spawn();
+    await hello;
+    if (parked) {
+      const p = parked;
+      parked = null;
+      if (p.audio) worker.postMessage({ type: 'restore', audio: p.audio, seg: p.seg }, [p.audio.buffer]);
+      if (S.modelReady) worker.postMessage({ type: 'load', device: DEVICE, size: SIZE });
+    }
+    waking = null;
+  })();
+}
+const send = async (msg, transfer) => { await awake(); worker.postMessage(msg, transfer || []); };
 const ask = (msg, until, transfer) => new Promise((res, rej) => {
   if (workerErr) { rej(workerErr); return; }
   waits.push({ type: until, id: msg.id, req: msg.type, res, rej });
-  worker.postMessage(msg, transfer || []);
+  send(msg, transfer).catch(rej);
 });
-const cancel = id => { if (id) worker.postMessage({ type: 'cancel', id }); };
+const cancel = id => { if (id && worker) worker.postMessage({ type: 'cancel', id }); };
+/** Closes the worker, keeping its audio on the page, so all the memory it held is freed. */
+async function park() {
+  if (!worker || parked) return;
+  await awake();
+  const g = await ask({ type: 'give' }, 'given');
+  worker.terminate();
+  worker = null;
+  parked = { audio: g.audio, seg: g.seg };
+}
+/** A fresh worker for the next part of the work (phones only). */
+async function fresh() {
+  if (!PHONE) return;
+  await park();
+  await awake();
+}
 let jobs = 0;
+
+// The screen stays on while the work runs: a phone that locks, or a tab left in the background,
+// pauses the page (and iOS may close it).
+const busyWith = new Set();
+let lock = null;
+async function stayAwake(why, on) {
+  if (on) busyWith.add(why); else busyWith.delete(why);
+  try {
+    if (busyWith.size && !lock && document.visibilityState === 'visible' && navigator.wakeLock) {
+      lock = await navigator.wakeLock.request('screen');
+      lock.addEventListener('release', () => { lock = null; });
+    } else if (!busyWith.size && lock) {
+      const l = lock;
+      lock = null;
+      await l.release();
+    }
+  } catch (e) { /* not allowed here (low battery mode, an old browser): the work goes on anyway */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && busyWith.size) stayAwake([...busyWith][0], true); });
 
 // ------------------------------------------------------------------------------- texts
 
@@ -87,7 +151,7 @@ function applyTexts() {
   document.querySelectorAll('[data-t]').forEach(e => { e.textContent = t(e.dataset.t); });
   document.querySelectorAll('.ui-lang button').forEach(b => b.classList.toggle('on', b.dataset.ui === S.ui));
   $('#notes').replaceChildren(...t('notes').map(n => el('li', {}, n)));
-  $('#modeHint').textContent = t('modeHint', { mb: MB[S.f16 ? 'webgpu' : 'wasm'] });
+  $('#modeHint').textContent = t('modeHint', { mb: MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'] });
   rail();
   closePop();
   if (S.step >= 1) renderLangs();
@@ -146,11 +210,15 @@ function status(key, f) {
 function fail(e, where) {
   console.error(where || '', e);
   const code = e?.code;
+  const named = code && t('err.' + code) !== 'err.' + code;
   const msg = code === 'codec' ? t('err.codec', { c: e.codec || '?' })
-    : code && t('err.' + code) !== 'err.' + code ? t('err.' + code)
+    : named ? t('err.' + code)
       : t('err.generic', { m: e?.message || String(e) });
+  // the step, what the browser said and how the page ran, for whoever helps fix it
+  const said = named || code === 'codec' ? String(e?.message || '').slice(0, 160) : '';
+  const detail = [where, said, `${PHONE ? 'phone' : 'computer'} · ${SIZE} · ${crossOriginIsolated ? 'isolated' : 'not isolated'}`].filter(Boolean).join(' · ');
   const box = $('#error');
-  box.textContent = msg;
+  box.replaceChildren(el('span', {}, msg), el('small', { class: 'detail' }, detail));
   box.hidden = false;
   // on a phone the message sits below the step; bring it into view
   requestAnimationFrame(() => box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -182,6 +250,7 @@ async function onFile(file) {
     el('span', {}, `${S.src.W}×${S.src.H}`),
     el('span', {}, `${(file.size / 1048576).toFixed(0)} MB`));
   go(1);
+  stayAwake('analysis', true);
   // a few frames for the format previews, spread over the video
   grabFrames(S.src, [0.15, 0.35, 0.55, 0.75].map(f => f * S.src.duration), 960)
     .then(f => { S.thumbs = f.filter(Boolean); if (S.step === 3) renderFormats(); })
@@ -195,6 +264,8 @@ async function analyze() {
   await ffmpegLoad((got, total) => status('ffmpeg', total ? got / total : 0));
   status('audio', 0);
   const a16 = await audio16k(S.file, s => status('audio', s / S.src.duration));
+  // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
+  if (PHONE) ffmpegFree();
   S.duration = a16.length / 16000;
   const P = await ask({ type: 'audio', audio: a16 }, 'pieces', [a16.buffer]);
   S.pieces = P.pieces;
@@ -214,7 +285,16 @@ async function findLangs() {
   if (langs.length === 1) probs = S.pieces.map(() => ({ [langs[0]]: 1 }));
   else {
     status('lid', 0);
-    try { probs = (await ask({ type: 'lid', id, device: 'auto', langs }, 'lid')).probs; } catch (e) { return; }
+    try {
+      // on phones a fresh worker every LID_BATCH pieces
+      const n = S.pieces.length, step = PHONE ? LID_BATCH : n;
+      probs = [];
+      for (let from = 0; from < n; from += step) {
+        if (from) { await fresh(); if (S.lidJob !== id) return; }
+        const r = await ask({ type: 'lid', id, device: DEVICE, size: SIZE, langs, from, to: from + step }, 'lid');
+        probs.push(...r.probs);
+      }
+    } catch (e) { return; }
   }
   if (S.lidJob !== id) return;
   S.probs = probs;
@@ -313,10 +393,19 @@ async function transcribe() {
   resetLive();
   status('asr', 0);
   try {
-    await ask({ type: 'transcribe', id, device: 'auto', lang, thr: WEAK, skip: S.skip, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) }, 'transcribed');
+    // on phones one window per worker (a fresh one before the first, after the language step)
+    const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: S.skip, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
+    let k0 = 0, base = 0;
+    for (;;) {
+      if (PHONE) { await fresh(); if (S.tjob !== id) return; }
+      const r = await ask({ ...msg, k0, k1: PHONE ? k0 + 1 : undefined, base }, 'transcribed');
+      if (r.next == null) break;
+      k0 = r.next; base = r.base;
+    }
   } catch (e) { return; }
   if (S.tjob !== id) return;
   S.asrDone = true;
+  stayAwake('analysis', false);
   status('ready');
   moveCaret();
   if (S.step === 2) liveMeta();
@@ -658,6 +747,7 @@ async function make() {
   if (busy) return;
   if (!ready()) { renderSummary(); return; }
   busy = true;
+  stayAwake('make', true);
   $('#error').hidden = true;
   $('#make').disabled = true;
   $('#result').hidden = true;
@@ -670,14 +760,18 @@ async function make() {
     const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
     if (!(await canEncode(W, H))) throw Object.assign(new Error('encode'), { code: 'encode' });
     show(0);
+    // on a phone the speech model and then ffmpeg give their memory back before the video is encoded
+    if (PHONE) await park();
     const m4a = await masterAudio(S.file, c.segs, { voice: S.voice, onProgress: p => show(p * 0.08) });
-    const blob = await render({
+    if (PHONE) ffmpegFree();
+    const { blob, name } = await render({
       src: S.src, segs: c.segs, W, H, fps: S.fps, frame: frameOpt(), m4a,
       onProgress: p => show(0.08 + p.f * 0.92, '· ' + t('eta', { s: human(p.eta) })),
     });
     show(1);
     if (S.out) URL.revokeObjectURL(S.out);
     S.out = URL.createObjectURL(blob);
+    tidyOutputs(name);
     const base = S.file.name.replace(/\.[^.]+$/, '');
     $('#outVideo').src = S.out;
     $('#dl').href = S.out;
@@ -694,6 +788,7 @@ async function make() {
     $('#progress').hidden = true;
   } finally {
     busy = false;
+    stayAwake('make', false);
     $('#make').disabled = false;
   }
 }
@@ -739,12 +834,14 @@ function wire() {
 wire();
 applyTexts();
 go(0);
+$('#phoneHint').hidden = !PHONE;
+tidyOutputs(null); // videos made in an earlier visit
 // the speech model is bigger on WebGPU, which is only used when the GPU has fp16
-navigator.gpu?.requestAdapter().then(a => { S.f16 = !!a?.features.has('shader-f16'); applyTexts(); }).catch(() => {});
+if (!PHONE) navigator.gpu?.requestAdapter().then(a => { S.f16 = !!a?.features.has('shader-f16'); applyTexts(); }).catch(() => {});
 if (!supported()) fail(Object.assign(new Error('browser'), { code: 'browser' }));
 else {
   // start the downloads now: the model (once per browser) and ffmpeg are ready sooner that way
-  worker.postMessage({ type: 'load', device: 'auto' });
+  send({ type: 'load', device: DEVICE, size: SIZE }).catch(e => console.warn('speech', e));
   ffmpegLoad().catch(e => console.warn('ffmpeg', e));
 }
 window.__te = S; // for tests

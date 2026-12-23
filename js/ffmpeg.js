@@ -40,6 +40,14 @@ export function ffmpegLoad(onProgress) {
   return loading;
 }
 
+/** Closes ffmpeg, freeing all the memory it holds (on phones, between the steps that need it).
+ *  The next call loads it again, from the browser's cache. */
+export function ffmpegFree() {
+  if (!ff) return;
+  try { ff.terminate(); } catch (e) { /* already gone */ }
+  ff = null; loading = null; mounted = null;
+}
+
 async function run(args, onTime) {
   logs = [];
   const h = onTime ? ({ time }) => onTime(time / 1e6) : null;
@@ -77,6 +85,8 @@ export const VOICE = 'highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-3,equalizer=f=3
  * The output soundtrack: every kept segment cut sample-exact (to match the frame-aligned video),
  * 12 ms fades at each join so cuts don't click, the voice chain, then two-pass loudnorm to -14 LUFS
  * and AAC 192k. `segs` = [{s, e}] in source seconds. Returns the .m4a bytes.
+ * The cut parts are 16-bit WAV, read in place through the concat demuxer: an hour of kept speech
+ * takes about 0.7 GB of ffmpeg's memory that way, against 2.8 GB as float WAV joined into one file.
  */
 export async function masterAudio(file, segs, { voice = true, lufs = -14, onProgress } = {}) {
   const path = await mount(file);
@@ -99,31 +109,30 @@ export async function masterAudio(file, segs, { voice = true, lufs = -14, onProg
     g.push(`${batch.map((_, j) => `[o${j}]`).join('')}concat=n=${batch.length}:v=0:a=1[out]`);
     const name = `/part${k}.wav`;
     await run(['-hide_banner', '-ss', t0.toFixed(3), '-t', (t1 - t0).toFixed(3), '-i', path, '-filter_complex', g.join(';'),
-      '-map', '[out]', '-c:a', 'pcm_f32le', name], t => onProgress?.(0.5 * Math.min(1, (doneT + t) / total)));
+      '-map', '[out]', '-c:a', 'pcm_s16le', name], t => onProgress?.(0.5 * Math.min(1, (doneT + t) / total)));
     doneT += batch.reduce((a, sg) => a + sg.e - sg.s, 0);
     parts.push(name);
   }
-  let src = parts[0];
+  let input = ['-i', parts[0]];
   if (parts.length > 1) {
     await ff.writeFile('/parts.txt', parts.map(p => `file '${p}'`).join('\n'));
-    await run(['-hide_banner', '-f', 'concat', '-safe', '0', '-i', '/parts.txt', '-c', 'copy', '/cut.wav']);
-    for (const p of parts) await ff.deleteFile(p);
-    src = '/cut.wav';
+    input = ['-f', 'concat', '-safe', '0', '-i', '/parts.txt'];
   }
   const chain = voice ? VOICE + ',' : '';
-  const base = `loudnorm=I=${lufs}:TP=-1.5:LRA=11`;
-  const log = await run(['-hide_banner', '-nostats', '-i', src, '-af', `${chain}${base}:print_format=json`, '-f', 'null', '-'],
+  const base = `loudnorm=I=${lufs}:TP=-2:LRA=11`;
+  const log = await run(['-hide_banner', '-nostats', ...input, '-af', `${chain}${base}:print_format=json`, '-f', 'null', '-'],
     t => onProgress?.(0.5 + 0.25 * Math.min(1, t / total)));
   let ln = base;
   try {
     const j = JSON.parse(log.slice(log.lastIndexOf('{'), log.lastIndexOf('}') + 1));
     ln = `${base}:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset}:linear=true`;
   } catch (e) { /* fall back to one-pass loudnorm */ }
-  await run(['-hide_banner', '-i', src, '-af', `${chain}${ln},aresample=48000`, '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '/master.m4a'],
+  await run(['-hide_banner', ...input, '-af', `${chain}${ln},aresample=48000`, '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '/master.m4a'],
     t => onProgress?.(0.75 + 0.25 * Math.min(1, t / total)));
   const out = await ff.readFile('/master.m4a');
   await ff.deleteFile('/master.m4a');
-  await ff.deleteFile(src);
+  for (const p of parts) await ff.deleteFile(p);
+  if (parts.length > 1) await ff.deleteFile('/parts.txt');
   return out;
 }
 

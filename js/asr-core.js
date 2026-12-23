@@ -3,14 +3,15 @@
 // `T` is the transformers.js module, so the same code runs in the browser worker and in Node tests.
 import { SR } from './segment.js';
 
-// Whisper small: base mislabels about twice as many pieces on interpreted sermons
-export const MODEL = 'onnx-community/whisper-small_timestamped';
+// Whisper small on computers: base mislabels about twice as many pieces on interpreted sermons.
+// Phones get base: a browser tab there has about 2 GB, and small needs more than that.
+export const MODELS = { small: 'onnx-community/whisper-small_timestamped', base: 'onnx-community/whisper-base_timestamped' };
 export const LANGS = { pt: 'portuguese', en: 'english', es: 'spanish' };
 
 /** Loads Whisper on 'webgpu' or 'wasm'. On WebGPU the weights are half precision when the GPU
  *  supports it, else the 8-bit CPU build is used. */
-export async function loadWhisper(T, device, onProgress, f16 = false) {
-  const id = MODEL;
+export async function loadWhisper(T, device, onProgress, f16 = false, size = 'small') {
+  const id = MODELS[size] || MODELS.small;
   // 'webgpu32' (full precision on GPUs without f16) is only for tests: its download is twice as big
   const full = device === 'webgpu32';
   if (full) device = 'webgpu';
@@ -21,6 +22,20 @@ export async function loadWhisper(T, device, onProgress, f16 = false) {
   const progress_callback = onProgress || undefined;
   const asr = await T.pipeline('automatic-speech-recognition', id, { dtype, device, progress_callback });
   return { asr, model: asr.model, proc: asr.processor, tok: asr.tokenizer, gc: asr.model.generation_config, T, device };
+}
+
+/** Runs fn with the decoder handing back only its logits. These calls start from no cache, so the
+ *  attention cache the decoder would also return (about 110 MB a call for Whisper small) is never
+ *  used; left out, it stays inside ONNX Runtime instead of piling up as garbage, which Safari is
+ *  slow to collect. Same results, about a quarter less memory in Safari. */
+async function logitsOnly(W, fn) {
+  const sess = W.model.sessions.decoder_model_merged;
+  const run = sess.run;
+  sess.run = function (feeds, fetches, opts) {
+    if (fetches && !Array.isArray(fetches) && typeof fetches === 'object' && !opts) { opts = fetches; fetches = undefined; }
+    return run.call(this, feeds, fetches || ['logits'], opts);
+  };
+  try { return await fn(); } finally { sess.run = run; }
 }
 
 function softmaxPick(logits, ids) {
@@ -82,7 +97,7 @@ export async function lidPieces(W, audio, pieces, langs, onProgress) {
       const f0 = Math.max(0, Math.floor((p.s - s0) / FR) - PAD), f1 = Math.min(T, Math.ceil((p.e - s0) / FR) + PAD);
       const h = new Float32Array(sil.data);
       h.set(hs.data.subarray(f0 * D, f1 * D), f0 * D);
-      const out = await W.model({ encoder_outputs: new W.T.Tensor('float32', h, [1, T, D]), decoder_input_ids: sot });
+      const out = await logitsOnly(W, () => W.model({ encoder_outputs: new W.T.Tensor('float32', h, [1, T, D]), decoder_input_ids: sot }));
       const V = out.logits.dims.at(-1);
       const pr = softmaxPick(out.logits.data.subarray(out.logits.data.length - V), ids);
       res[i] = Object.fromEntries(langs.map((l, j) => [l, pr[j]]));
@@ -185,7 +200,7 @@ export async function scoreWords(W, audio, texts, words, lang) {
   const ctx = { audio, seq, spans: [], weak: [] };
   if (!texts.length) return ctx;
   const hs = ctx.hs = await encode(W, audio);
-  const out = await model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) });
+  const out = await logitsOnly(W, () => model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) }));
   const V = out.logits.dims[2];
   const L = out.logits.data;
   let pos = init.length;
@@ -214,7 +229,7 @@ export async function alternatives(W, ctx, wi, n = 3) {
   if (!sp) return [];
   const hs = ctx.hs || (ctx.hs = await encode(W, ctx.audio));
   const run = async seq => {
-    const out = await model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) });
+    const out = await logitsOnly(W, () => model({ encoder_outputs: hs, decoder_input_ids: new T.Tensor('int64', BigInt64Array.from(seq.map(BigInt)), [1, seq.length]) }));
     const V = out.logits.dims[2];
     return out.logits.data.subarray((seq.length - 1) * V, seq.length * V);
   };
