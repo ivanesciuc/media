@@ -491,7 +491,8 @@ export function createEditor(api) {
 
   function tick() {
     raf = 0;
-    if (v.paused) return;
+    // a video that could not be decoded has no time to follow: the playhead stays where it was put
+    if (v.paused || v.error) return;
     const t = playPos(v, vclock);
     if (stopAt != null && t >= stopAt) { v.pause(); stopAt = null; }
     cur = t;
@@ -702,7 +703,7 @@ export function createEditor(api) {
     }
     function ptick() {
       praf = 0;
-      if (pv.paused) return;
+      if (pv.paused || pv.error) return;
       // a jump over a cut that is still landing: the time stays where it was sent, and nothing is heard
       if (pv.seeking && performance.now() - (pv._seekAt ?? -1e9) < 1000) { pv.muted = true; labels(); praf = requestAnimationFrame(ptick); return; }
       // started, not moved into its stretch yet (muted by playFrom until it is)
