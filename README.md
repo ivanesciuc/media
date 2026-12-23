@@ -18,10 +18,22 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 2. **Languages**: two questions. *Which languages are spoken in this video?* (any of PT, EN, ES:
    the language of each piece is only looked for among these), then *Qual language te gustarías
    to keep?*, with how much of the audio each one has. With one language there is nothing to cut.
-3. **Text**: the kept language's words appear while Whisper is still listening, one window
-   (about 28 s) at a time. They only have to be roughly right: what matters is where each language
-   starts and ends. So red marks only what can change the cut, and a tap opens a pop-up right above
-   it that plays the moment and asks keep or cut:
+3. **Review**: the cut on a timeline of the whole video, like an editing app's. Above it the
+   original plays, and it darkens wherever the cut leaves the picture out, so an edge that cuts
+   into a word, or a stretch of the other language left in, shows up while you listen. The
+   timeline has a fixed playhead in the middle; swipe it (or drag with a mouse) to scrub, tap to
+   jump, pinch or use − and + to zoom. Each stretch that stays is green with a grip at each end:
+   drag a grip to make the stretch longer or shorter, and it plays the moment around the new
+   edge. Under the playhead, *Incluir este trecho* / *Cortar este trecho* adds or cuts the whole
+   piece there; ⏮ ⏭ jump to the previous and next cut and play it; *Desfazer* undoes. The
+   waveform, the language of each piece and the words Whisper heard are drawn on the timeline.
+   Below, the **preview of the final video** plays only the stretches that stay, one after the
+   other, so you can scroll down, watch, go back up and adjust until it is right.
+
+   The cut fills in while Whisper is still listening (one window of about 28 s at a time), and
+   the edits sit on top of it. Whisper's own questions are red on the timeline (and counted in the
+   bar above it, a tap goes to the next one); at the playhead a card asks *este trecho é em
+   Português?* with keep or cut:
    - a phrase whose language is in doubt. Pieces Whisper can settle itself are not asked: if the
      kept language's words came out sure (two or more, geometric mean ≥ 0.85) the piece stays, and
      if none were heard it goes;
@@ -30,14 +42,14 @@ server, no account and no cost to the person using it or to whoever hosts the pa
      the same language it is let go. A "cut" answer drops the word, and anything between it and
      the other language, at the quietest moment next to it.
 
-   Whisper does not wait for the answers. The full word review that came before (every doubtful
-   word, with Whisper's other reading and a field to type the right one) is kept for when the words
-   matter again: add `?review=words` to the address, and see [docs/word-review.md](docs/word-review.md).
+   The full word review that came before (every doubtful word, with Whisper's other reading and a
+   field to type the right one) is kept for when the words matter again: add `?review=words` to
+   the address, and see [docs/word-review.md](docs/word-review.md).
 4. **Format**: 9:16, 4:5, 1:1, 3:4, 2:3, 4:3, 16:9, 21:9 or the original shape; fill (crop, with a
    framing slider) or the whole picture over a blurred background.
 5. **Done**: the MP4 (H.264 + AAC, 1080p or 720p). The audio is cut with short fades so the joins
    don't click, lightly cleaned up (rumble filter, a gentle EQ and noise gate; can be turned off)
-   and brought to -14 LUFS. Unanswered doubts go by the detected language.
+   and brought to -14 LUFS. Unanswered questions go by the detected language.
 
 ## How it works
 
@@ -46,6 +58,7 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 | `js/segment.js` | speech regions and short pieces from the audio energy | worker |
 | `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
 | `js/analyze.js` | calibrates the language scores on the video itself, finds the doubtful words that sit at a hand-off, builds the cut, finds the quiet point at each hand-off | page |
+| `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
 | `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux, streamed into a file in the site's private storage where the browser allows it (else built in memory) | page |

@@ -175,6 +175,37 @@ export function dropSpan(words, i0, i1, blocks, db) {
   return [s, e];
 }
 
+/**
+ * The user's own edits on top of the automatic cut. Each edit {keep, s, e} puts that stretch of
+ * source time in the video (keep) or takes it out, in the order they were made; stretches that end
+ * up touching are joined. The automatic cut can keep improving underneath (Whisper refines it
+ * window by window) and the edits still apply. Returns sorted {s, e}, none shorter than `minLen`.
+ */
+export function applyEdits(blocks, edits, minLen = 0.12) {
+  let segs = blocks.map(b => ({ s: b.s, e: b.e })).sort((a, b) => a.s - b.s);
+  for (const op of edits) {
+    if (!(op.e > op.s)) continue;
+    if (op.keep) {
+      const out = [];
+      for (const g of [...segs, { s: op.s, e: op.e }].sort((a, b) => a.s - b.s)) {
+        const last = out.at(-1);
+        if (last && g.s <= last.e + 0.02) last.e = Math.max(last.e, g.e);
+        else out.push({ ...g });
+      }
+      segs = out;
+    } else {
+      segs = segs.flatMap(g => {
+        if (op.e <= g.s || op.s >= g.e) return [g];
+        const parts = [];
+        if (op.s > g.s) parts.push({ s: g.s, e: op.s });
+        if (op.e < g.e) parts.push({ s: op.e, e: g.e });
+        return parts;
+      });
+    }
+  }
+  return segs.filter(g => g.e - g.s >= minLen);
+}
+
 /** Output timeline: each block starts where the previous one ended, frame-aligned at `fps`. */
 export function timeline(blocks, fps = 30) {
   let t = 0;

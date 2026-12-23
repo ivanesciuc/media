@@ -100,14 +100,48 @@
     </div>
   </section>
 
-  <!-- 03 live text -->
+  <!-- 03 review: the cut on a timeline, and a preview of it -->
   <section class="step" data-step="2" hidden>
     <p class="k" data-k></p>
-    <h2 class="big-h" data-t="textQ"></h2>
+    <h2 class="big-h" id="reviewQ" data-t="reviewQ"></h2>
     <p class="lede" id="textHint"></p>
     <div class="livebar" id="liveBar" aria-live="polite"></div>
     <p class="small" id="phoneHint" data-t="phoneHint" hidden></p>
-    <div class="live" id="live"></div>
+    <div class="live" id="live" hidden></div>
+    <div class="editor" id="editor">
+      <div class="ed-view"><video id="edVideo" playsinline preload="auto"></video><span class="ed-tag" id="edTag"></span></div>
+      <div class="ed-bar">
+        <button class="ed-play" id="edPlay" type="button"><svg class="i-play" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><svg class="i-pause" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg></button>
+        <span class="ed-time" id="edTime">00:00.0</span>
+        <span class="ed-sp"></span>
+        <button class="ed-ib" id="edPrev" type="button" data-ta="prevCut"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 5v14M18 6l-8 6 8 6z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+        <button class="ed-ib" id="edNext" type="button" data-ta="nextCut"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M18 5v14M6 6l8 6-8 6z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+        <button class="ed-ib" id="edOut" type="button" data-ta="zoomOut"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+        <button class="ed-ib" id="edIn" type="button" data-ta="zoomIn"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 12h14M12 5v14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+      </div>
+      <canvas class="ed-over" id="edOver"></canvas>
+      <div class="ed-trackwrap">
+        <div class="ed-track" id="edTrack"><div class="ed-inner" id="edInner"><canvas class="ed-canvas" id="edCanvas"></canvas></div></div>
+        <i class="ed-head" aria-hidden="true"></i>
+      </div>
+      <div class="ed-tools">
+        <button class="btn sm" id="edToggle" type="button"></button>
+        <button class="btn sm ghost" id="edUndo" type="button" data-t="undo" disabled></button>
+      </div>
+      <div class="ed-ask" id="edAsk" hidden></div>
+    </div>
+    <div class="outprev" id="outPrev">
+      <h3 data-t="previewH"></h3>
+      <p class="small op-hint" data-t="previewHint"></p>
+      <p class="small op-wait" data-t="previewWait"></p>
+      <div class="op-view"><video id="cutVideo" playsinline preload="auto"></video></div>
+      <div class="op-bar">
+        <button class="ed-play" id="cutPlay" type="button"><svg class="i-play" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><svg class="i-pause" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg></button>
+        <span class="ed-time" id="cutTime">00:00.0</span>
+        <input type="range" id="cutSeek" min="0" max="1000" value="0" data-ta="previewH">
+        <span class="ed-time" id="cutTotal">00:00.0</span>
+      </div>
+    </div>
     <button class="btn primary" id="textNext" data-t="next"></button>
   </section>
 

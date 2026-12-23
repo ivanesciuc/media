@@ -1,15 +1,18 @@
-// Page controller: upload -> languages -> live text -> format -> export.
+// Page controller: upload -> languages -> review -> format -> export.
 // The analysis runs in the background (the speech model starts loading as soon as the page opens):
 // the audio is split into pieces while the user says which languages the video has; the language
 // of each piece is then found among those, and the kept language is transcribed window by window.
-// Its text shows up live on the text step. The words only have to be roughly right: what matters
-// is where each language starts and ends. So the user is asked, in red, only where that is in doubt
-// (a phrase whose language is unclear, or a word Whisper was unsure of right at a hand-off), while
-// the rest is still being heard. The output is the video cut down to one language, with the voice
-// cleaned up. The full word-by-word review is kept for later behind ?review=words (docs/word-review.md).
+// The review step shows the cut on a timeline of the whole video (editor.js): the original video
+// darkens where the cut leaves it out, the edges of what stays can be dragged, and a preview of the
+// result plays below. The cut keeps improving while Whisper works through the kept language; the
+// user's edits sit on top of it. Whisper's open questions (a phrase whose language is unclear, or a
+// word it was unsure of right at a hand-off) are red on the timeline. The output is the video cut
+// down to one language, with the voice cleaned up. The earlier word-by-word review of the text is
+// kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, timeline, weakGroups, atHandoff } from './analyze.js';
+import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff } from './analyze.js';
+import { createEditor } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
 
@@ -42,7 +45,7 @@ const S = {
   pieces: null, db: null, duration: 0, prepared: false,
   spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
-  langDec: {}, auto: {}, fixes: {}, doubts: [], f16: false,
+  langDec: {}, auto: {}, fixes: {}, doubts: [], ops: [], f16: false,
   fmt: '9x16', fit: 'fill', pan: 0.5,
   res: 1080, voice: true, out: null,
 };
@@ -155,13 +158,14 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function applyTexts() {
   document.documentElement.lang = { pt: 'pt-BR', en: 'en', es: 'es' }[S.ui];
   document.querySelectorAll('[data-t]').forEach(e => { e.textContent = t(e.dataset.t); });
+  document.querySelectorAll('[data-ta]').forEach(e => { e.setAttribute('aria-label', t(e.dataset.ta)); e.title = t(e.dataset.ta); });
   document.querySelectorAll('.ui-lang button').forEach(b => b.classList.toggle('on', b.dataset.ui === S.ui));
   $('#notes').replaceChildren(...t('notes').map(n => el('li', {}, n)));
   $('#modeHint').textContent = t('modeHint', { mb: MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'] });
   rail();
   closePop();
   if (S.step >= 1) renderLangs();
-  if (S.step === 2) renderLive();
+  if (S.step === 2) { renderLive(); editor?.show(); }
   if (S.step >= 3) renderFormats();
   if (S.step === 4) renderSummary();
   status(S.stKey, S.stF);
@@ -188,7 +192,7 @@ function go(i) {
   document.querySelectorAll('.step').forEach(s => { s.hidden = +s.dataset.step !== i; });
   rail();
   if (i === 1) renderLangs();
-  if (i === 2) renderLive();
+  if (i === 2) { renderLive(); requestAnimationFrame(() => editor?.show()); } else editor?.pause();
   if (i === 3) renderFormats();
   if (i === 4) renderSummary();
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -247,9 +251,12 @@ async function onFile(file) {
   if (!S.src.hasAudio) { fail(Object.assign(new Error('no audio'), { code: 'noaudio' })); return; }
   S.url = URL.createObjectURL(file);
   S.fps = outFps(S.src.fps);
-  // one small player for the doubts: it plays the moment in question
-  S.clip = el('video', { class: 'clipv', playsinline: true, preload: 'auto', src: S.url });
-  S.clip.addEventListener('timeupdate', () => { if (S.clip.currentTime >= S.clipEnd) S.clip.pause(); });
+  // the review step's editor plays the original; the word review has its own small player for the
+  // moment in question
+  if (!editor) editor = createEditor(editorApi());
+  editor.load(S.url, S.src.duration);
+  S.clip = WORDS ? el('video', { class: 'clipv', playsinline: true, preload: 'auto', src: S.url }) : null;
+  S.clip?.addEventListener('timeupdate', () => { if (S.clip.currentTime >= S.clipEnd) S.clip.pause(); });
   $('#filecard').replaceChildren(
     el('span', {}, el('b', {}, file.name)),
     el('span', {}, mmss(S.src.duration)),
@@ -277,6 +284,7 @@ async function analyze() {
   S.pieces = P.pieces;
   S.db = new Float32Array(P.db);
   S.prepared = true;
+  changed();
   if (S.langs) findLangs();
   else status('waitLangs');
 }
@@ -305,6 +313,7 @@ async function findLangs() {
   if (S.lidJob !== id) return;
   S.probs = probs;
   S.cal = calibrate(S.pieces, probs, langs, { given: true });
+  changed();
   if (S.step === 1) renderLangs();
   if (S.step === 2) liveMeta();
   if (S.keep && langs.includes(S.keep)) transcribe();
@@ -384,8 +393,9 @@ const keepFlags = (withUnsure = false) => S.pieces.map((p, i) => keptPiece(i, wi
 function resetText() {
   cancel(S.tjob);
   S.tjob = null; S.words = []; S.asrDone = false; S.wordsLang = null; S.asrK = 0; S.asrN = 0;
-  S.langDec = {}; S.auto = {}; S.fixes = {};
+  S.langDec = {}; S.auto = {}; S.fixes = {}; S.ops = [];
   resetLive();
+  changed();
 }
 
 async function transcribe() {
@@ -399,6 +409,7 @@ async function transcribe() {
   S.unsure = S.pieces.map((p, i) => S.tflags[i] && S.cal.langs.length > 1 && !!S.cal.items[i].unsure);
   S.skip = S.pieces.filter((p, i) => S.unsure[i]).map(p => [p.s, p.e]);
   resetLive();
+  changed();
   status('asr', 0);
   try {
     // on phones one window per worker (a fresh one before the first, after the language step)
@@ -413,6 +424,7 @@ async function transcribe() {
   } catch (e) { return; }
   if (S.tjob !== id) return;
   S.asrDone = true;
+  changed();
   stayAwake('analysis', false);
   status('ready');
   moveCaret();
@@ -434,7 +446,7 @@ function resetLive() {
 }
 
 function renderLive() {
-  $('#textHint').textContent = t(WORDS ? 'textHintWords' : 'textHint', { lang: t('lang.' + (S.keep || 'pt')) });
+  $('#textHint').textContent = t(WORDS ? 'textHintWords' : 'reviewHint', { lang: t('lang.' + (S.keep || 'pt')) });
   liveMeta();
 }
 
@@ -456,7 +468,8 @@ function liveMeta() {
   const n = openDoubts();
   box.replaceChildren(...[
     el('span', { class: `state${S.asrDone ? ' done' : ''}` }, state),
-    S.doubts.length || S.asrDone ? el('span', { class: `count${n ? '' : ' none'}` }, n ? t(n === 1 ? 'doubt1' : 'doubtN', { n }) : t('noDoubts')) : null,
+    S.doubts.length || S.asrDone ? el(n && !WORDS ? 'button' : 'span', { class: `count${n ? '' : ' none'}`, type: n && !WORDS ? 'button' : null, onclick: n && !WORDS ? () => editor?.nextDoubt() : null },
+      n ? t(n === 1 ? 'doubt1' : 'doubtN', { n }) : t('noDoubts')) : null,
   ].filter(Boolean));
 }
 
@@ -540,6 +553,7 @@ function onWords(m) {
   });
   moveCaret();
   liveMeta();
+  changed();
   if (popRec) placePop(popRec.el);
 }
 
@@ -557,6 +571,7 @@ function onProbs(m) {
     else if (atHandoff(G, S.words, S.pieces.length, i => keptPiece(i))) wrapDoubt(G, 'edge');
   }
   liveMeta();
+  changed();
   if (popRec) placePop(popRec.el);
 }
 
@@ -694,22 +709,63 @@ function resolveWord(rec, text) {
 function resolveKeep(rec, keep) {
   if (rec.kind === 'edge') rec.keep = keep;
   else S.langDec[rec.piece] = keep;
-  rec.el.classList.toggle('ok', keep);
-  rec.el.classList.toggle('cut', !keep);
+  rec.el?.classList.toggle('ok', keep);
+  rec.el?.classList.toggle('cut', !keep);
   closePop();
   liveMeta();
+  changed();
+}
+
+// ------------------------------------------------------------------------------- the editor
+
+let editor = null;
+const changed = () => editor?.update();
+
+/** What the review step's editor reads, and how it gives back the user's answers and edits. */
+function editorApi() {
+  const other = i => S.cal.items[i].lang !== S.keep ? S.cal.items[i].lang : (S.cal.langs.find(l => l !== S.keep) || S.cal.items[i].lang);
+  return {
+    t: (k, o) => t(k, o),
+    editable: () => !!(S.cal && S.keep && S.pieces),
+    segments: () => (S.cal && S.keep && S.pieces ? blocksNow() : []),
+    pieces: () => S.pieces || [],
+    // the language each piece counts as now: the user's answer, else Whisper's
+    pieceLang: i => {
+      if (!S.cal || !S.keep) return null;
+      const kept = keptPiece(i);
+      return { kept, code: kept ? S.keep : other(i) };
+    },
+    keep: () => S.keep,
+    words: () => S.words,
+    db: () => S.db,
+    // Whisper's questions on the timeline; the word review's own (kind 'word') stay in the text
+    doubts: () => S.doubts.filter(d => d.kind !== 'word').map(d => (d.kind === 'lang'
+      ? { rec: d, s: S.pieces[d.piece].s, e: S.pieces[d.piece].e, open: S.langDec[d.piece] == null }
+      : { rec: d, s: S.words[d.from].s, e: S.words[d.to].e, open: d.keep == null })),
+    answer: (rec, keep) => resolveKeep(rec, keep),
+    pieceAt: tm => S.pieces?.find(p => p.s <= tm && tm <= p.e) || null,
+    edit: op => { S.ops.push(op); changed(); },
+    undo: () => { S.ops.pop(); changed(); },
+    canUndo: () => S.ops.length > 0,
+  };
 }
 
 // ------------------------------------------------------------------------------- the cut
 
-/** Output segments for the current state. Words the user cut at a hand-off come out; the word
- *  timings then move each hand-off to the quietest moment between the two voices. */
-function cut() {
+/** What stays, as source-time stretches. The automatic cut: words the user cut at a hand-off come
+ *  out, and the word timings move each hand-off to the quietest moment between the two voices.
+ *  Then the user's own edits on the timeline, on top. */
+function blocksNow() {
   const drop = S.doubts.filter(d => d.kind === 'edge' && d.keep === false);
   const gone = new Set(drop.flatMap(d => Array.from({ length: d.to - d.from + 1 }, (x, k) => d.from + k)));
-  const blocks = refineBlocks(dropRanges(buildBlocks(S.pieces, keepFlags(false), { duration: S.duration }),
+  const auto = refineBlocks(dropRanges(buildBlocks(S.pieces, keepFlags(false), { duration: S.duration }),
     drop.map(d => dropSpan(S.words, d.from, d.to, S.tblocks, S.db))), S.words.filter((w, i) => w && !gone.has(i)), S.db);
-  const segs = timeline(blocks, S.fps);
+  return applyEdits(auto, S.ops);
+}
+
+/** Output segments for the current state. */
+function cut() {
+  const segs = timeline(blocksNow(), S.fps);
   return { segs, total: segs.reduce((a, g) => a + g.frames / S.fps, 0) };
 }
 
@@ -772,6 +828,7 @@ async function make() {
   if (busy) return;
   if (!ready()) { renderSummary(); return; }
   busy = true;
+  editor?.free();
   stayAwake('make', true);
   $('#error').hidden = true;
   $('#make').disabled = true;
@@ -856,6 +913,8 @@ function wire() {
   $('#again').addEventListener('click', () => location.reload());
 }
 
+// the word review shows the text, with its own title, above the editor
+if (WORDS) { $('#live').hidden = false; $('#reviewQ').dataset.t = 'textQ'; }
 wire();
 applyTexts();
 go(0);

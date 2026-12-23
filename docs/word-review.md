@@ -52,8 +52,13 @@ Pieces whose language is in doubt ask keep or cut in both reviews (`settlePieces
 
 ## The review now
 
+The default review step is a timeline editor (`js/editor.js`, December 2026): the whole video on
+a timeline, with the original above it darkened where the cut leaves it out, grips to move the
+edges of each stretch that stays, and a preview of the result below. With `?review=words` the text
+with the word doubts is shown above the editor, which is still there.
+
 The words only have to be roughly right: what matters is where each language starts and ends.
-So the default review asks, in red:
+So the default review asks, in red on the timeline:
 
 - about a whole phrase whose language is unclear (keep or cut), as before; and
 - about a word Whisper was unsure of only when the speech just before it and just after it are in
