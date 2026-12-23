@@ -483,6 +483,9 @@ export function createEditor(api) {
     stopAt = Math.min(dur, b);
     setLeft(cur * pps);
     want = null;
+    // the time, the tag and the question there now, not only once the video plays (it may not)
+    frameUI(cur);
+    queueDraw();
     playFrom(v, cur);
   }
 
