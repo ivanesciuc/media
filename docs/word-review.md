@@ -27,11 +27,12 @@ the switch on its own (`textHintWords` in `js/i18n.js`).
 
 ## The version where it was the default
 
-The git tag `word-review-v1` (commit `c5bdf60`, "Make Media work in Safari and on iPhones") is the
-last version where the word review was what everyone got. Open the site as it was then with:
+Commit `c5bdf60` ("Make Media work in Safari and on iPhones", full id `c5bdf602017ea47a30d738c40e288917dc789ffc`) on
+`main` is the last version where the word review was what everyone got. Open the site as it was then
+with:
 
 ```bash
-git checkout word-review-v1
+git checkout c5bdf60
 python3 -m http.server 8000   # then http://localhost:8000/
 ```
 
