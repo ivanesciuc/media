@@ -1,7 +1,9 @@
 // Page controller: upload -> languages -> review -> format -> export.
 // The analysis runs in the background (the speech model starts loading as soon as the page opens):
-// the audio is split into pieces while the user says which languages the video has; the language
-// of each piece is then found among those, and the kept language is transcribed window by window.
+// the audio is split into pieces while the user says which languages the video has; then who
+// speaks when (voices.js: a piece where the voice changes is split there), the language of each
+// piece among those (a clear voice decides it too), and the kept language is transcribed window
+// by window.
 // The review step shows the cut on a timeline of the whole video (editor.js): the original video
 // darkens where the cut leaves it out, the edges of what stays can be dragged, and a preview of the
 // result plays below. The cut keeps improving while Whisper works through the kept language; the
@@ -11,7 +13,8 @@
 // kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff, voiceCheck } from './analyze.js';
+import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff } from './analyze.js';
+import { V as VOICE, voiceLangs, wordVoice } from './voices.js';
 import { createEditor } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
@@ -42,7 +45,7 @@ const WORDS = new URLSearchParams(location.search).get('review') === 'words';
 const S = {
   ui: pickLang(), step: 0, max: 0, device: 'wasm',
   file: null, src: null, url: null, fps: 30, thumbs: [], clip: null,
-  pieces: null, db: null, duration: 0, prepared: false,
+  pieces: null, db: null, duration: 0, prepared: false, voP: null, vo: null, voices: null,
   spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
   langDec: {}, auto: {}, fixes: {}, doubts: [], ops: [], f16: false,
@@ -76,7 +79,8 @@ function onWorkerMsg({ data: m }) {
   else if (m.type === 'words') onWords(m);
   else if (m.type === 'probs') onProbs(m);
   else if (m.type === 'alts') onAlts(m);
-  else if (m.type === 'error' && !RETRY_ERR.test(m.message || '')) fail(new Error(m.message), m.req);
+  // the voices can only help: their failures are left out, not shown
+  else if (m.type === 'error' && !RETRY_ERR.test(m.message || '') && m.req !== 'voice' && m.req !== 'wordvoice') fail(new Error(m.message), m.req);
   for (let i = waits.length - 1; i >= 0; i--) {
     const w = waits[i];
     const mine = w.id != null ? w.id === m.id : w.req === m.req;
@@ -329,6 +333,7 @@ async function onFile(file) {
   $('#error').hidden = true;
   S.file = file;
   S.threads = 0;
+  S.voP = null; S.vo = null; S.voices = null;
   try {
     S.src = await openVideo(file);
   } catch (e) { fail(e); return; }
@@ -389,6 +394,9 @@ async function findLangs() {
   let probs;
   if (langs.length === 1) probs = S.pieces.map(() => ({ [langs[0]]: 1 }));
   else {
+    // who speaks when, first: the pieces the languages are found for are the ones split by voice
+    await voicesOnce();
+    if (S.lidJob !== id) return;
     status('lid', 0);
     try {
       // on phones a fresh worker every LID_BATCH pieces
@@ -406,47 +414,46 @@ async function findLangs() {
   if (S.lidJob !== id) return;
   S.probs = probs;
   S.cal = calibrate(S.pieces, probs, langs, { given: true });
-  S.voices = null;
+  // each voice's language, from the pieces Whisper is sure of; then a clear voice decides its pieces
+  const v = S.cal.langs.length > 1 && S.vo ? voiceLangs(S.pieces, S.cal, S.vo) : null;
+  S.voices = v && { on: v.on, agree: v.agree, names: v.names, changed: v.changed || [], n: S.vo.voices.length, seconds: S.vo.seconds };
+  if (v?.on) { S.cal.items = v.items; S.cal.time = v.time; }
   changed();
   if (S.step === 1) renderLangs();
   if (S.step === 2) liveMeta();
-  if (S.cal.langs.length > 1) await checkVoices(id);
-  if (S.lidJob !== id) return;
   if (S.keep && langs.includes(S.keep)) transcribe();
   else status('waitLang');
 }
 
-/** Who speaks which language, as a second opinion on the languages (voiceCheck in analyze.js), before
- *  the transcript starts. It can only help: if it fails, the languages stay as the detector found
- *  them. */
-async function checkVoices(id) {
-  S.voicing = id;
-  try {
+/** Who speaks when (voices.js), once per video, before the languages: a piece in which the voice
+ *  changes with no pause is split there. It can only help: if it fails, the pieces stay as they are
+ *  and the languages come from Whisper alone. */
+function voicesOnce() {
+  S.voP ??= (async () => {
+    const file = S.file, id = ++jobs;
     status('voice', 0);
-    let r;
-    for (let n = 1; ; n++) {
-      try { r = await ask({ type: 'voice', id }, 'voice'); break; } catch (e) {
-        // a worker that stopped is started again once; anything else, or a second failure, and the
-        // voices are left out
-        if (n > 1 || e?.code !== 'worker' || S.lidJob !== id) throw e;
-        await sleep(1000);
+    try {
+      let r;
+      for (let n = 1; ; n++) {
+        try { r = await ask({ type: 'voice', id }, 'voice'); break; } catch (e) {
+          // a worker that stopped is started again once; anything else, or a second failure, and the
+          // voices are left out
+          if (n > 1 || e?.code !== 'worker' || S.file !== file) throw e;
+          await sleep(1500);
+        }
       }
-    }
-    if (S.lidJob !== id) return;
-    const v = voiceCheck(S.pieces, S.cal, r.prints);
-    S.voices = v && { on: v.on, agree: v.agree, sep: v.sep, changed: v.changed || [], seconds: r.seconds };
-    if (v?.on) {
-      S.cal.items = v.items;
-      S.cal.time = v.time;
+      if (S.file !== file || !r.vo) return;
+      S.pieces = r.vo.pieces;
+      S.vo = { info: r.vo.info, voices: r.vo.voices, check: r.vo.check, seconds: r.seconds };
       changed();
-      if (S.step === 1) renderLangs();
+    } catch (e) {
+      console.warn('voices left out:', e?.message || e);
+      // after a worker that stopped, a pause before the next one starts: a phone needs a moment to
+      // take back the memory of the ones before (as in retrying)
+      if (e?.code === 'worker' && PHONE) await sleep(3000);
     }
-  } catch (e) {
-    if (e?.code !== 'cancelled') console.warn('voices left out:', e?.message || e);
-  } finally {
-    if (S.voicing === id) S.voicing = null;
-  }
-  if (S.step === 2) liveMeta();
+  })();
+  return S.voP;
 }
 
 // ------------------------------------------------------------------------------- 02 languages
@@ -492,7 +499,7 @@ function confirmLangs() {
   S.langs = langs;
   if (!same) {
     cancel(S.lidJob); cancel(S.tjob);
-    S.lidJob = S.tjob = null; S.cal = null; S.lidLangs = null; S.voices = null; S.voicing = null;
+    S.lidJob = S.tjob = null; S.cal = null; S.lidLangs = null; S.voices = null;
     if (S.keep && !langs.includes(S.keep)) S.keep = null;
     resetText();
     if (S.prepared) findLangs();
@@ -507,8 +514,8 @@ function pickKeep(l) {
   const changed = S.keep !== l;
   S.keep = l;
   renderLangs();
-  // while the voices are being checked, the transcript waits for them (checkVoices starts it)
-  if (changed) { resetText(); if (S.cal && S.voicing == null) transcribe(); }
+  // before the languages are known the transcript waits for them (findLangs starts it)
+  if (changed) { resetText(); if (S.cal) transcribe(); }
   setTimeout(() => go(2), 250);
 }
 
@@ -562,6 +569,8 @@ async function transcribe() {
     }
   } catch (e) { return; }
   if (S.tjob !== id) return;
+  await checkWords(id);
+  if (S.tjob !== id) return;
   S.asrDone = true;
   changed();
   stayAwake('analysis', false);
@@ -569,6 +578,31 @@ async function transcribe() {
   moveCaret();
   if (S.step === 2) liveMeta();
   if (S.step === 4) renderSummary();
+}
+
+/** The doubtful words at a hand-off that are long enough for their voice to say who said them
+ *  (VOICE.WORD seconds): where it is clearly the voice of the kept language, the question goes (an
+ *  unanswered one keeps its words, so nothing else changes). It can only help: a failure leaves
+ *  the questions as they are. */
+async function checkWords(id) {
+  if (!S.voices?.on || !S.vo) return;
+  const recs = S.doubts.filter(d => d.kind === 'edge' && d.keep == null && S.words[d.to].e - S.words[d.from].s >= VOICE.WORD);
+  if (!recs.length) return;
+  const spans = recs.map(d => {
+    let s = S.words[d.from].s, e = S.words[d.to].e;
+    if (e - s < VOICE.MIN) { const m = (s + e) / 2; s = m - VOICE.MIN / 2; e = m + VOICE.MIN / 2; }
+    return [Math.max(0, s), Math.min(S.duration, e)];
+  });
+  try {
+    const r = await ask({ type: 'wordvoice', id, spans }, 'wordvoice');
+    if (S.tjob !== id) return;
+    recs.forEach((d, j) => { if (d.keep == null && wordVoice(r.prints[j], S.keep, S.vo.voices, S.voices.names)) dropDoubt(d); });
+    S.voices.words = recs.length;
+    liveMeta();
+    changed();
+  } catch (e) {
+    if (e?.code !== 'cancelled') console.warn('word voices left out:', e?.message || e);
+  }
 }
 
 // ------------------------------------------------------------------------------- 03 live text
@@ -599,10 +633,10 @@ function liveMeta() {
   // before the first words: the same news as the status pill (the model may still be on its way)
   if (!S.cal) {
     state = S.dl != null && S.dl < 1 ? t('st.model', { p: pct(S.dl) })
-      : S.stKey === 'lid' && !S.modelReady ? t('st.modelInit')
-        : S.stKey === 'lid' && S.stF != null ? t('st.lid', { p: pct(S.stF) }) : t('liveWait');
+      : S.stKey === 'voice' ? t('st.voice', { p: S.stF != null ? pct(S.stF) : '' })
+        : S.stKey === 'lid' && !S.modelReady ? t('st.modelInit')
+          : S.stKey === 'lid' && S.stF != null ? t('st.lid', { p: pct(S.stF) }) : t('liveWait');
   }
-  else if (S.stKey === 'voice') state = t('st.voice', { p: S.stF != null ? pct(S.stF) : '' });
   else if (!S.asrDone) state = S.asrN ? t('liveOn', { i: Math.min(S.asrK + 1, S.asrN), n: S.asrN }) : t('liveStart');
   else state = t('liveDone');
   // a speech worker that stopped and is taking over again
@@ -741,6 +775,14 @@ function wrapDoubt({ from, to, wi }, kind) {
   const heard = S.words.slice(from, to + 1).map(w => w.w).join(' ');
   d._rec = kind === 'word' ? { kind, from, to, wi, heard, alts: null, fixed: null, el: d } : { kind, from, to, heard, keep: null, el: d };
   S.doubts.push(d._rec);
+}
+
+/** A doubt that is no longer one: its words go back to plain text. */
+function dropDoubt(rec) {
+  const d = rec.el;
+  if (d?.parentNode) { d.replaceWith(...d.childNodes); }
+  S.doubts = S.doubts.filter(x => x !== rec);
+  if (popRec === rec) closePop();
 }
 
 /** A suggested spelling, without stray quotes, keeping the punctuation the heard word ended with. */

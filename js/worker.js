@@ -1,6 +1,7 @@
 // Speech worker: holds the 16 kHz audio and the Whisper model, and answers the page's requests:
-// split the audio into pieces, the language of each piece, a voice print of each piece, and the
-// live transcript of the kept language. The transcript goes out window by window: first the words,
+// split the audio into pieces, who speaks when (voices.js: a piece where the voice changes is split
+// there), the language of each piece, the live transcript of the kept language, and the voice of a
+// few doubtful words. The transcript goes out window by window: first the words,
 // then which of them Whisper was unsure about, then other spellings for those, so the page can show
 // the text while the rest is still being heard. Nothing here waits for the user.
 // On phones the page closes this worker now and then and starts a new one (the memory ONNX Runtime
@@ -13,8 +14,9 @@
 // the page's (see index.html), so a worker never runs with files kept from an earlier release.
 const V = new URL(import.meta.url).search;
 const { speechRegions, splitPieces } = await import('./segment.js' + V);
-const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives, loadVoice, voicePrints } = await import('./asr-core.js' + V);
+const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives, loadVoice, voicePrint } = await import('./asr-core.js' + V);
 const { weakGroups } = await import('./analyze.js' + V);
+const { findVoices } = await import('./voices.js' + V);
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 
 // Transformers.js, downloaded when the model is first needed: a download that fails (a phone's
@@ -116,12 +118,29 @@ async function handle(m) {
         f => { check(m.id); post('progress', { stage: 'lid', f: (from + f * (to - from)) / n }); });
       post('lid', { id: m.id, probs, from, seconds: (performance.now() - t0) / 1000 });
     } else if (m.type === 'voice') {
-      // a small model of its own, let go of once the prints are made
+      // a small model of its own, let go of once the voices are found; the pieces become the split ones
       const t0 = performance.now();
       const VM = await loadVoice(await transformers());
       try {
-        const prints = await voicePrints(VM, audio, seg.pieces, f => { check(m.id); post('progress', { stage: 'voice', f }); });
-        self.postMessage({ type: 'voice', id: m.id, prints, seconds: (performance.now() - t0) / 1000 }, [prints.buffer]);
+        const printer = async spans => {
+          const out = [];
+          for (const [s, e] of spans) { check(m.id); out.push(await voicePrint(VM, audio, s, e)); }
+          return out;
+        };
+        const vo = await findVoices(seg.pieces, printer, f => post('progress', { stage: 'voice', f }));
+        check(m.id);
+        if (vo) seg = { ...seg, pieces: vo.pieces };
+        post('voice', { id: m.id, vo, seconds: (performance.now() - t0) / 1000 });
+      } finally {
+        try { await VM.model.dispose(); } catch (e) { /* gone with the worker anyway */ }
+      }
+    } else if (m.type === 'wordvoice') {
+      // the voice prints of a few doubtful words (voices.js, wordVoice)
+      const VM = await loadVoice(await transformers());
+      try {
+        const prints = [];
+        for (const [s, e] of m.spans) { check(m.id); prints.push(await voicePrint(VM, audio, s, e)); }
+        post('wordvoice', { id: m.id, prints });
       } finally {
         try { await VM.model.dispose(); } catch (e) { /* gone with the worker anyway */ }
       }

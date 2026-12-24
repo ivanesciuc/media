@@ -27,7 +27,7 @@
 (function () {
   var t = Date.parse(document.lastModified);
   var q = '?v=' + (isNaN(t) ? Date.now() : Math.round(t / 1000)).toString(36);
-  var mods = ['app', 'analyze', 'asr-core', 'compositor', 'editor', 'ffmpeg', 'formats', 'i18n', 'render', 'segment']
+  var mods = ['app', 'analyze', 'asr-core', 'compositor', 'editor', 'ffmpeg', 'formats', 'i18n', 'render', 'segment', 'voices']
     .map(function (m) { return 'js/' + m + '.js'; })
     .concat(['classes', 'const', 'errors', 'index', 'types', 'utils'].map(function (m) { return 'vendor/ffmpeg/' + m + '.js'; }));
   var map = { imports: {} };

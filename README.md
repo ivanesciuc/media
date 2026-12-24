@@ -59,27 +59,39 @@ server, no account and no cost to the person using it or to whoever hosts the pa
      kept language's words came out sure (two or more, geometric mean ≥ 0.85) the piece stays, and
      if none were heard it goes. Nor are pieces the voices settled (see below);
    - a word Whisper was unsure of, but only at a hand-off: when the speech just before it and just
-     after it are in different languages, so it could belong to either voice. Between two words of
-     the same language it is let go. A "cut" answer drops the word, and anything between it and
-     the other language, at the quietest moment next to it.
+     after it are in different languages, so it could belong to either voice (a word long enough
+     for its voice to be clear is settled by it, see below). Between two words of the same
+     language it is let go. A "cut" answer drops the word, and anything between it and the other
+     language, at the quietest moment next to it.
 
-   **Voices.** Before the transcript starts, a voice print is made of every piece (WeSpeaker, a
-   6.7 MB model, 2–5 s for a minute of video). In a sermon with an interpreter each language has
-   its own voice, and the voice can tell the language where Whisper can't: a short shout, a name,
-   a word that sounds the same in both. Each language's voice is the mean print of the pieces whose
-   language Whisper is sure of. The voices are used only if those pieces agree with them (each one
-   checked with a voice made without it: 80% or more) and the voices are well apart. A video in
-   which one person speaks both languages fails that check and keeps Whisper's answers. When the
-   voices are used, a clear voice decides a piece's language and settles its question, and a weak
-   voice against Whisper's answer makes the piece a question. The bar above the timeline then says
-   *2 voices, one per language*. Words are not settled by voice: under half a second a voice print
-   can't tell who said it. In a test with the other speaker's word at the end of a piece, the print
-   took it for this piece's voice in 20–80% of cases. On the two test videos (71 pieces, a preacher
-   and an interpreter) the voices agreed with a careful listen on every piece and with Whisper
-   large-v3 (1.5 GB, too big for a browser) on every piece too. Whisper base had put 4 pieces in
-   the wrong language without asking: the voices fixed 3 and made the 4th a question. They settled
-   5 of the 6 language questions, so 6 became 2, and no silent mistake was left. With the voices
-   shuffled at random, 100 times, they switched themselves off every time.
+   **Voices.** Before the languages are looked for, Media finds who speaks when (WeSpeaker, a
+   6.7 MB voice model; 3–8 s for a minute of video). The speech is cut into stretches of about
+   0.8 s, each gets a voice print, and the prints are grouped into voices with no help from
+   Whisper. Where a piece holds two voices with no pause between them (the interpreter starts as
+   the preacher ends) it is split where the voice changes: each point is heard with a window
+   before it and one after it (0.1 s apart, then 0.05 s), and the split stays only when the two
+   windows clearly differ and each part, heard whole, is clearly one of the voices (parts of 0.6 s
+   or more). At such a split the cut leans 0.2 s into the other voice, so that where one speaks
+   over the other the kept language isn't cut short. Then Whisper names the voices: a voice whose
+   sure pieces are 80% or more in one language speaks that language, and a voice heard in both
+   (one person speaking both languages) is left out. The voices are used only when they are real:
+   each stretch nearer its own voice (made without it) than any other in 80% or more of cases,
+   the voices well apart, and a clear voice on 70% or more of the speech. A clear voice then
+   decides its pieces' language and settles their questions, and a weak one against Whisper's
+   answer makes the piece a question. The bar above the timeline says *2 voices, one per
+   language*. When the transcript is done, a doubtful word at a hand-off that lasts 0.45 s or
+   more is heard by its voice too: if it is clearly the kept language's voice, its question goes.
+   At that length a word of the other voice passed for this one 2% of the time; shorter words
+   stay questions (at 0.3 s, 20%). Two voices at once can't be told apart by the print, which
+   takes after one of them, so overlaps are left to the lean at the cut.
+
+   Tested on the two videos with a preacher and an interpreter, phone settings: 15 questions
+   became 9 (computer: 7 became 3), and no piece went the wrong way without a question. On harder
+   cases made from the same two videos (hand-offs with no pause, half a second of overlap at the
+   same level and with Portuguese 4 dB louder, a second of Portuguese over the English; 12 cases),
+   compared with the earlier voice check: the Portuguese cut away went from 6.4 s to 2.8 s and the
+   questions from 10 to 3, with about as much English left in (7.7 s against 7.2 s). With voice
+   prints made at random, 500 times, the voices switched themselves off every time.
 
    The full word review that came before (every doubtful word, with Whisper's other reading and a
    field to type the right one) is kept for when the words matter again: add `?review=words` to
@@ -96,8 +108,9 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 |---|---|---|
 | `js/segment.js` | speech regions and short pieces from the audio energy | worker |
 | `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
-| `js/asr-core.js` (voices) | a WeSpeaker voice print of each piece (256 numbers; pieces under 0.5 s get none), with a model of its own that is let go of once the prints are made | worker (wasm) |
-| `js/analyze.js` | calibrates the language scores on the video itself, checks them against the voices (`voiceCheck`), finds the doubtful words that sit at a hand-off, builds the cut, finds the quiet point at each hand-off | page |
+| `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made | worker (wasm) |
+| `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, checks that the voices are real (`findVoices`, worker); names each voice's language and lets a clear voice decide (`voiceLangs`) or settle a doubtful word (`wordVoice`, page) | worker, page |
+| `js/analyze.js` | calibrates the language scores on the video itself, finds the doubtful words that sit at a hand-off, builds the cut (leaning into the other voice at a voice split), finds the quiet point at each hand-off | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
