@@ -275,3 +275,34 @@ export async function alternatives(W, ctx, wi, n = 3) {
   }
   return res;
 }
+
+// ---------------------------------------------------------------- voices
+
+// A voice print for each piece, for the voice check of the languages (voiceCheck in analyze.js):
+// WeSpeaker's ResNet34 trained on VoxCeleb (CC BY 4.0), quantized to 6.7 MB, 256 numbers a piece.
+export const VOICE_MODEL = 'onnx-community/wespeaker-voxceleb-resnet34-LM';
+export const VOICE_DIM = 256;
+
+export async function loadVoice(T) {
+  const [proc, model] = await Promise.all([
+    T.AutoProcessor.from_pretrained(VOICE_MODEL),
+    T.AutoModel.from_pretrained(VOICE_MODEL, { dtype: 'q8', device: 'wasm' }),
+  ]);
+  return { proc, model };
+}
+
+/** The pieces' voice prints, one row of VOICE_DIM each. A piece under half a second has too little
+ *  voice for one: its row stays NaN. A long piece is heard for 8 s around its middle. */
+export async function voicePrints(V, audio, pieces, onProgress) {
+  const D = VOICE_DIM, out = new Float32Array(pieces.length * D).fill(NaN);
+  for (let i = 0; i < pieces.length; i++) {
+    let { s, e } = pieces[i];
+    if (e - s < 0.5) continue;
+    if (e - s > 8) { const m = (s + e) / 2; s = m - 4; e = m + 4; }
+    const clip = audio.subarray(Math.floor(s * 16000), Math.floor(e * 16000));
+    const { last_hidden_state: h } = await V.model(await V.proc(clip));
+    out.set(h.data.subarray(0, D), i * D);
+    if (i % 8 === 7) onProgress?.((i + 1) / pieces.length);
+  }
+  return out;
+}

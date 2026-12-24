@@ -1,8 +1,8 @@
 // Speech worker: holds the 16 kHz audio and the Whisper model, and answers the page's requests:
-// split the audio into pieces, the language of each piece, and the live transcript of the kept
-// language. The transcript goes out window by window: first the words, then which of them Whisper
-// was unsure about, then other spellings for those, so the page can show the text while the rest
-// is still being heard. Nothing here waits for the user.
+// split the audio into pieces, the language of each piece, a voice print of each piece, and the
+// live transcript of the kept language. The transcript goes out window by window: first the words,
+// then which of them Whisper was unsure about, then other spellings for those, so the page can show
+// the text while the rest is still being heard. Nothing here waits for the user.
 // On phones the page closes this worker now and then and starts a new one (the memory ONNX Runtime
 // takes never shrinks while the worker lives), so the audio can be handed back and given again, and
 // the language and transcript requests can cover just part of the video.
@@ -13,7 +13,7 @@
 // the page's (see index.html), so a worker never runs with files kept from an earlier release.
 const V = new URL(import.meta.url).search;
 const { speechRegions, splitPieces } = await import('./segment.js' + V);
-const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives } = await import('./asr-core.js' + V);
+const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives, loadVoice, voicePrints } = await import('./asr-core.js' + V);
 const { weakGroups } = await import('./analyze.js' + V);
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 
@@ -115,6 +115,16 @@ async function handle(m) {
       const probs = await lidPieces(W, audio, seg.pieces.slice(from, to), m.langs,
         f => { check(m.id); post('progress', { stage: 'lid', f: (from + f * (to - from)) / n }); });
       post('lid', { id: m.id, probs, from, seconds: (performance.now() - t0) / 1000 });
+    } else if (m.type === 'voice') {
+      // a small model of its own, let go of once the prints are made
+      const t0 = performance.now();
+      const VM = await loadVoice(await transformers());
+      try {
+        const prints = await voicePrints(VM, audio, seg.pieces, f => { check(m.id); post('progress', { stage: 'voice', f }); });
+        self.postMessage({ type: 'voice', id: m.id, prints, seconds: (performance.now() - t0) / 1000 }, [prints.buffer]);
+      } finally {
+        try { await VM.model.dispose(); } catch (e) { /* gone with the worker anyway */ }
+      }
     } else if (m.type === 'transcribe') {
       await ensureModel(m.device, m.size);
       const wins = packWindows(audio, m.blocks.map((b, i) => ({ ...b, i })));

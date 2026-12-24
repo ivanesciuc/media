@@ -11,7 +11,7 @@
 // kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff } from './analyze.js';
+import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff, voiceCheck } from './analyze.js';
 import { createEditor } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
@@ -406,11 +406,47 @@ async function findLangs() {
   if (S.lidJob !== id) return;
   S.probs = probs;
   S.cal = calibrate(S.pieces, probs, langs, { given: true });
+  S.voices = null;
   changed();
   if (S.step === 1) renderLangs();
   if (S.step === 2) liveMeta();
+  if (S.cal.langs.length > 1) await checkVoices(id);
+  if (S.lidJob !== id) return;
   if (S.keep && langs.includes(S.keep)) transcribe();
   else status('waitLang');
+}
+
+/** Who speaks which language, as a second opinion on the languages (voiceCheck in analyze.js), before
+ *  the transcript starts. It can only help: if it fails, the languages stay as the detector found
+ *  them. */
+async function checkVoices(id) {
+  S.voicing = id;
+  try {
+    status('voice', 0);
+    let r;
+    for (let n = 1; ; n++) {
+      try { r = await ask({ type: 'voice', id }, 'voice'); break; } catch (e) {
+        // a worker that stopped is started again once; anything else, or a second failure, and the
+        // voices are left out
+        if (n > 1 || e?.code !== 'worker' || S.lidJob !== id) throw e;
+        await sleep(1000);
+      }
+    }
+    if (S.lidJob !== id) return;
+    const v = voiceCheck(S.pieces, S.cal, r.prints);
+    S.voices = v && { on: v.on, agree: v.agree, sep: v.sep, changed: v.changed || [], seconds: r.seconds };
+    if (v?.on) {
+      S.cal.items = v.items;
+      S.cal.time = v.time;
+      changed();
+      if (S.step === 1) renderLangs();
+    }
+  } catch (e) {
+    if (e?.code !== 'cancelled') console.warn('voices left out:', e?.message || e);
+  } finally {
+    if (S.voicing === id) S.voicing = null;
+  }
+  if (S.step === 2) liveMeta();
 }
 
 // ------------------------------------------------------------------------------- 02 languages
@@ -456,7 +492,7 @@ function confirmLangs() {
   S.langs = langs;
   if (!same) {
     cancel(S.lidJob); cancel(S.tjob);
-    S.lidJob = S.tjob = null; S.cal = null; S.lidLangs = null;
+    S.lidJob = S.tjob = null; S.cal = null; S.lidLangs = null; S.voices = null; S.voicing = null;
     if (S.keep && !langs.includes(S.keep)) S.keep = null;
     resetText();
     if (S.prepared) findLangs();
@@ -471,7 +507,8 @@ function pickKeep(l) {
   const changed = S.keep !== l;
   S.keep = l;
   renderLangs();
-  if (changed) { resetText(); if (S.cal) transcribe(); }
+  // while the voices are being checked, the transcript waits for them (checkVoices starts it)
+  if (changed) { resetText(); if (S.cal && S.voicing == null) transcribe(); }
   setTimeout(() => go(2), 250);
 }
 
@@ -501,7 +538,10 @@ async function transcribe() {
   S.tblocks = buildBlocks(S.pieces, S.tflags, { duration: S.duration });
   // pieces whose language is itself in doubt get one question for the whole piece
   S.unsure = S.pieces.map((p, i) => S.tflags[i] && S.cal.langs.length > 1 && !!S.cal.items[i].unsure);
-  S.skip = S.pieces.filter((p, i) => S.unsure[i]).map(p => [p.s, p.e]);
+  // and a piece whose language the voices decided counts as answered: its words aren't asked about
+  // either (a word is too short for its voice to tell who said it, so the voices can't answer those)
+  const byVoice = new Set(S.voices?.on ? S.voices.changed : []);
+  S.skip = S.pieces.filter((p, i) => S.unsure[i] || (byVoice.has(i) && S.tflags[i])).map(p => [p.s, p.e]);
   resetLive();
   changed();
   status('asr', 0);
@@ -562,6 +602,7 @@ function liveMeta() {
       : S.stKey === 'lid' && !S.modelReady ? t('st.modelInit')
         : S.stKey === 'lid' && S.stF != null ? t('st.lid', { p: pct(S.stF) }) : t('liveWait');
   }
+  else if (S.stKey === 'voice') state = t('st.voice', { p: S.stF != null ? pct(S.stF) : '' });
   else if (!S.asrDone) state = S.asrN ? t('liveOn', { i: Math.min(S.asrK + 1, S.asrN), n: S.asrN }) : t('liveStart');
   else state = t('liveDone');
   // a speech worker that stopped and is taking over again
@@ -569,6 +610,7 @@ function liveMeta() {
   const n = openDoubts();
   box.replaceChildren(...[
     el('span', { class: `state${S.asrDone ? ' done' : ''}` }, state),
+    S.voices?.on ? el('span', { class: 'voices', title: t('voicesTip') }, t('voicesOn', { n: S.cal.langs.length })) : null,
     S.doubts.length || S.asrDone ? el(n && !WORDS ? 'button' : 'span', { class: `count${n ? '' : ' none'}`, type: n && !WORDS ? 'button' : null, onclick: n && !WORDS ? () => editor?.nextDoubt() : null },
       n ? t(n === 1 ? 'doubt1' : 'doubtN', { n }) : t('noDoubts')) : null,
   ].filter(Boolean));

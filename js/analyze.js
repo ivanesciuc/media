@@ -55,6 +55,67 @@ export function calibrate(pieces, probs, langs = ['pt', 'en', 'es'], opt = {}) {
   return { langs: present.slice(0, 3), share, time, thr: t, items };
 }
 
+/**
+ * The voices, as a second opinion on the languages. In a sermon with an interpreter each language
+ * has its own voice, and the voice tells the language where the language detector can't (a short
+ * piece, a name, a shout, a word that is the same in both). Each language's voice is the mean voice
+ * print of the pieces whose language the detector is sure of; every piece is then compared with
+ * each voice. The voices are used only if they agree with those sure pieces (each one left out in
+ * turn: 80% or more) and are well apart; a video in which one person speaks both languages fails
+ * that, and keeps the detector's answer. When they are used, a clear voice decides the piece's
+ * language (and settles a doubt), and a weak voice that disagrees with the detector makes the
+ * piece a doubt, to be asked.
+ * `prints`: VOICE_DIM numbers per piece (asr-core.js), NaN where there are none.
+ * Returns {on, agree, sep} and, when on, the new `items` and the pieces that `changed`.
+ */
+export function voiceCheck(pieces, cal, prints, D = 256) {
+  const MIN = 0.5, AGREE = 0.8, SEP = 1.5, CLEAR = 0.08;
+  const langs = cal.langs;
+  if (langs.length < 2 || !prints) return null;
+  const n = pieces.length, dur = pieces.map(p => p.e - p.s);
+  const unit = v => { let q = 0; for (const x of v) q += x * x; q = Math.sqrt(q) || 1; return v.map(x => x / q); };
+  const dot = (a, b) => { let q = 0; for (let k = 0; k < D; k++) q += a[k] * b[k]; return q; };
+  const X = pieces.map((p, i) => {
+    const v = prints.subarray(i * D, i * D + D);
+    return dur[i] >= MIN && v.length === D && Number.isFinite(v[0]) ? unit(Float32Array.from(v)) : null;
+  });
+  const sure = Object.fromEntries(langs.map(L => [L, []]));
+  cal.items.forEach((it, i) => { if (X[i] && !it.unsure && sure[it.lang]) sure[it.lang].push(i); });
+  if (langs.some(L => sure[L].length < 3)) return { on: false, agree: 0, sep: 0, why: 'few' };
+  const sum = {};
+  for (const L of langs) {
+    sum[L] = new Float32Array(D);
+    for (const i of sure[L]) for (let k = 0; k < D; k++) sum[L][k] += X[i][k] * dur[i];
+  }
+  const C = Object.fromEntries(langs.map(L => [L, unit(sum[L])]));
+  // each sure piece against its language's voice made without it, and the other voices
+  const q = [];
+  for (const L of langs) for (const i of sure[L]) {
+    const own = unit(sum[L].map((x, k) => x - X[i][k] * dur[i]));
+    q.push(dot(X[i], own) - Math.max(...langs.filter(M => M !== L).map(M => dot(X[i], C[M]))));
+  }
+  const agree = q.filter(x => x > 0).length / q.length;
+  const ord = [...q].sort((a, b) => a - b), med = ord[ord.length >> 1];
+  const mean = q.reduce((a, b) => a + b, 0) / q.length;
+  const sd = Math.sqrt(q.reduce((a, b) => a + (b - mean) ** 2, 0) / q.length) || 1e-6;
+  const sep = (2 * med) / sd;
+  if (agree < AGREE || sep < SEP) return { on: false, agree, sep };
+  const items = cal.items.map(it => ({ ...it })), changed = [];
+  for (let i = 0; i < n; i++) {
+    if (!X[i]) continue;
+    const sc = langs.map(L => [L, dot(X[i], C[L])]).sort((a, b) => b[1] - a[1]);
+    const lang = sc[0][0], margin = sc[0][1] - sc[1][1], it = items[i];
+    if (margin >= CLEAR) {
+      if (it.lang !== lang || it.unsure) changed.push(i);
+      it.lang = lang; it.unsure = false; it.voice = true;
+    } else if (lang !== it.lang && !it.unsure) { it.unsure = true; changed.push(i); }
+  }
+  // the share of each language, with the new labels
+  const tot = dur.reduce((a, b) => a + Math.max(0.05, b), 0), time = Object.fromEntries(Object.keys(cal.time).map(l => [l, 0]));
+  items.forEach((it, i) => { time[it.lang] = (time[it.lang] ?? 0) + Math.max(0.05, dur[i]) / tot; });
+  return { on: true, agree, sep, items, changed, time };
+}
+
 function twoMeans(v) {
   const s = [...v].sort((a, b) => a - b);
   if (s.length < 2) return { thr: 0, hi: s[0] ?? 0, lo: s[0] ?? 0 };

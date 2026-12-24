@@ -263,6 +263,7 @@ input[type=range] { width: 200px; accent-color: var(--emer); height: 32px; }
 .ed-ask p.said { font: 500 14px/1.4 var(--sans); color: var(--ink); margin-top: -4px; overflow-wrap: anywhere; }
 .ed-ask p.said b { font: 600 13px/1 var(--sans); font-variant-numeric: tabular-nums; color: var(--red); margin-right: 2px; }
 .livebar .count { cursor: pointer; }
+.livebar .voices { font: 600 13px/1 var(--sans); color: var(--moss); background: color-mix(in srgb, var(--mint) 55%, transparent); border-radius: 99px; padding: 6px 10px; }
 
 /* the preview of the final video: only what stays, one stretch after the other */
 .outprev { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 12px 12px; display: grid; gap: 10px; }
