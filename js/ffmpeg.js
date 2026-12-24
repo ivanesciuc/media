@@ -129,7 +129,10 @@ export async function masterAudio(file, segs, { voice = true, lufs = -14, onProg
     const j = JSON.parse(log.slice(log.lastIndexOf('{'), log.lastIndexOf('}') + 1));
     ln = `${base}:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset}:linear=true`;
   } catch (e) { /* fall back to one-pass loudnorm */ }
-  await run(['-hide_banner', ...input, '-af', `${chain}${ln},aresample=48000`, '-ar', '48000', '-c:a', 'aac', '-b:a', '192k', '/master.m4a'],
+  // the WAV parts read back as two channels with no layout; without the voice chain in between,
+  // ffmpeg.wasm then can't settle a layout with the AAC encoder and the export failed: aformat says it
+  await run(['-hide_banner', ...input, '-af', `${chain}${ln},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo`,
+    '-c:a', 'aac', '-b:a', '192k', '/master.m4a'],
     t => onProgress?.(0.75 + 0.25 * Math.min(1, t / total)));
   const out = await ff.readFile('/master.m4a');
   await ff.deleteFile('/master.m4a');
