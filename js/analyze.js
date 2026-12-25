@@ -1,5 +1,6 @@
 // Turns per-piece language probabilities into a cut: which languages the video has, which pieces
-// to keep, which ones to ask the user about, and the blocks of source time that make the output.
+// to keep, and the blocks of source time that make the output, with their edges placed so that no
+// word of the kept language is cut short.
 // Pure functions (no DOM), shared by the page and the Node tests.
 
 const logit = (a, b) => Math.log(Math.max(a, 1e-4) / Math.max(b, 1e-4));
@@ -69,10 +70,20 @@ function twoMeans(v) {
 }
 
 /**
+ * Where the voice changes twice with no pause (A, then B over or instead of it, then A again: the
+ * parts of one piece split by voices.js), a short middle part that isn't kept but sits between two
+ * kept ones is kept too: the kept voice most likely went on under the other one (someone saying a
+ * word over the interpreter). `keep` are the flags of `pieces`; returns new flags.
+ */
+export function bridge(pieces, keep, maxLen = 1.5) {
+  return keep.map((k, i) => k || (!!pieces[i].join && !!pieces[i + 1]?.join && !!keep[i - 1] && !!keep[i + 1]
+    && pieces[i].e - pieces[i].s <= maxLen));
+}
+
+/**
  * Source-time blocks to keep: runs of pieces whose `keep` flag is true. Kept pieces that touch (split
  * at a breath) are joined; a silence longer than `maxPause` inside a run is shortened.
  */
-const LEAN = 0.2;
 export function buildBlocks(pieces, keep, opt = {}) {
   const maxPause = opt.maxPause ?? 0.7;
   const blocks = [];
@@ -84,8 +95,8 @@ export function buildBlocks(pieces, keep, opt = {}) {
     cur = { s: p.s, e: p.e, pieces: [i] };
   });
   if (cur) blocks.push(cur);
-  // edges that touch a removed piece are hard edges: don't pad into the other language. Soft
-  // edges (silence on the other side) get a little air, as the energy gate starts late on soft onsets.
+  // edges that touch a removed piece are hard edges (placeEdges moves them). Soft edges (silence on
+  // the other side) get a little air, as the energy gate starts late on soft onsets.
   blocks.forEach(b => {
     const first = b.pieces[0], last = b.pieces.at(-1);
     const prev = pieces[first - 1], next = pieces[last + 1];
@@ -93,99 +104,86 @@ export function buildBlocks(pieces, keep, opt = {}) {
     b.hardEnd = !!next && !keep[last + 1] && next.s - b.e < 0.35;
     if (!b.hardStart) b.s = Math.max(prev ? prev.e + 0.1 : 0, b.s - 0.15);
     if (!b.hardEnd) b.e = Math.min(next ? next.s - 0.1 : (opt.duration ?? Infinity), b.e + 0.2);
-    // where the voice changes with no pause (`join`, a piece split by voices.js) the cut leans LEAN
-    // seconds into the other voice: where one speaks over the other, the kept language stays whole
-    const lean = opt.lean ?? LEAN;
-    if (b.hardStart && pieces[first].join) b.s = Math.max(prev.s, b.s - lean);
-    if (b.hardEnd && next.join) b.e = Math.min(next.e, b.e + lean);
   });
   return blocks;
 }
 
-/**
- * Tightens block edges with the word timings of the kept language. At a hard edge (a hand-off to
- * the other language) the cut moves to the quietest 10 ms frame between the last word and the
- * block end (or the block start and the first word), when that frame is a real dip.
- * `db` is the 10 ms energy curve from segment.js.
- */
-export function refineBlocks(blocks, words, db) {
-  const F = 100;
-  const level = (a, b) => {
-    const v = Array.from(db.subarray(Math.floor(a * F), Math.ceil(b * F))).sort((x, y) => x - y);
-    return v[Math.floor(v.length * 0.75)] ?? 0;
-  };
-  // scanning in `dir` from t0 towards t1: the first frame at least 6 dB under the block level, then
-  // along that valley to its lowest point (a rise of 3 dB ends the valley)
-  const valley = (t0, t1, lv, dir) => {
-    let f = Math.round(t0 * F);
-    const end = Math.round(t1 * F);
-    const inside = g => g >= 0 && g < db.length && (dir > 0 ? g < end : g > end);
-    while (inside(f) && db[f] > lv - 6) f += dir;
-    if (!inside(f)) return null;
-    let best = f;
-    for (let g = f; inside(g) && db[g] - db[best] < 3; g += dir) if (db[g] < db[best]) best = g;
-    return best / F;
-  };
-  for (const b of blocks) {
-    const ws = words.filter(w => w.s < b.e && w.e > b.s);
-    if (!ws.length || !db) continue;
-    const lv = level(b.s, b.e);
-    if (b.hardEnd) {
-      const t = valley(ws.at(-1).e - 0.12, b.e, lv, 1);
-      if (t != null && b.e - t > 0.06) b.e = t + 0.04;
-    }
-    if (b.hardStart) {
-      const t = valley(ws[0].s, b.s, lv, -1);
-      if (t != null && t - b.s > 0.06) b.s = t - 0.02;
+/** The noise floor of a 10 ms energy curve (dB): its 10th percentile, kept per curve. */
+const floors = new WeakMap();
+function floorOf(db) {
+  if (!floors.has(db)) {
+    const v = Float32Array.from(db).sort();
+    floors.set(db, v.length ? v[Math.floor(v.length * 0.1)] : -90);
+  }
+  return floors.get(db);
+}
+
+export const EDGE = {
+  LEAN: 0.2,   // a hand-off with no pause and no voice trace: the cut leans this far into the other voice (s)
+  HEAD: 0.05,  // a hand-off into the kept language starts this much earlier still (a soft first consonant)
+  SNAP: 0.4,   // an end moves past its last word's tail to the next voice's start, when that is this close (s)
+  RISE: 6,     // ... a start: the sound rising this many dB out of the quiet after the tail
+  OVER: 4,     // ... to a level at least this far over the noise floor (dB)
+};
+
+/** After an end at x: the moment just before the next voice starts, when the sound first falls into
+ *  a quiet stretch (the tail of the last word) and then rises out of it within `lim` seconds. */
+export function nextOnset(db, x, lim, floor = floorOf(db)) {
+  const F = 100, f0 = Math.round(x * F), f1 = Math.min(db.length - 2, Math.round((x + lim) * F));
+  if (f0 < 0 || f0 >= db.length) return x;
+  let mn = db[f0], fm = f0;
+  for (let k = f0 + 1; k <= f1; k++) {
+    if (db[k] < mn) { mn = db[k]; fm = k; }
+    if (db[k] - mn >= EDGE.RISE && db[k + 1] - mn >= EDGE.RISE && db[k] >= floor + EDGE.OVER) {
+      // back down the rise to where it leaves the quiet
+      let j = k;
+      while (j > fm && db[j - 1] > mn + 1.5) j--;
+      return Math.max(x, (j - 1) / F);
     }
   }
-  return blocks.filter(b => b.e - b.s > 0.25);
+  return x;
 }
 
 /**
- * Cuts time ranges out of the blocks (words the user said are in the other language). A block that
- * loses its middle is split in two; the new edges are hand-offs, so `refineBlocks` treats them as
- * hard edges.
+ * The edges of the blocks, moved outwards (never inwards) so that the kept language's first and last
+ * words stay whole, also where the other voice speaks over them:
+ * - a hand-off the voices traced (voices.js, edgeReach): as far as the kept voice is heard;
+ * - a hand-off with no pause and no trace (`join`): EDGE.LEAN into the other voice;
+ * - an end with speech after it: past the tail of the last word, up to the next voice's start
+ *   (nextOnset).
+ * Never past the far edge of the piece next to it. Blocks that come to touch are joined.
+ * `opt`: `reach` (findVoices' `reach`, for these pieces), `db` (the 10 ms energy curve, segment.js).
  */
-export function dropRanges(blocks, ranges) {
-  let out = blocks;
-  for (const [s, e] of ranges) {
-    out = out.flatMap(b => {
-      if (e <= b.s || s >= b.e) return [b];
-      const parts = [];
-      if (s > b.s) parts.push({ ...b, e: s, hardEnd: true });
-      if (e < b.e) parts.push({ ...b, s: e, hardStart: true });
-      return parts;
-    });
+export function placeEdges(blocks, pieces, opt = {}) {
+  const reach = opt.reach || {}, db = opt.db;
+  for (const b of blocks) {
+    const first = b.pieces[0], last = b.pieces.at(-1), prev = pieces[first - 1], next = pieces[last + 1];
+    if (b.hardStart) {
+      const r = reach[first - 1]?.back;
+      if (r != null) b.s = Math.min(b.s, r);
+      else if (pieces[first].join) b.s -= EDGE.LEAN;
+      b.s = Math.max(prev.s, b.s - EDGE.HEAD);
+    }
+    if (b.hardEnd) {
+      const r = reach[last]?.fwd;
+      if (r != null) b.e = Math.max(b.e, Math.min(next.e, r));
+      else if (next.join) b.e = Math.min(next.e, b.e + EDGE.LEAN);
+    }
+    if (next && db?.length) b.e = Math.min(next.e, Math.max(b.e, nextOnset(db, b.e, EDGE.SNAP)));
+  }
+  const out = [];
+  for (const b of [...blocks].sort((x, y) => x.s - y.s)) {
+    const l = out.at(-1);
+    if (l && b.s <= l.e + 0.02) { l.e = Math.max(l.e, b.e); l.pieces = [...l.pieces, ...b.pieces]; l.hardEnd = b.hardEnd; }
+    else out.push({ ...b });
   }
   return out;
 }
 
 /**
- * The stretch of source time to drop when the user says words i0..i1 (at a hand-off) are not in the
- * kept language. Whisper squeezes the timing of the words next to a cut, so each side moves to the
- * quietest 10 ms frame within 0.3 s outwards of the word (never past the middle of the kept word
- * next to it); a side with no kept word after it in the block runs to the block's edge.
- * `blocks` are the transcription blocks the words' `b` points into.
- */
-export function dropSpan(words, i0, i1, blocks, db) {
-  const F = 100;
-  const quietest = (a, b) => {
-    let best = Math.max(0, Math.round(a * F));
-    for (let f = best; f <= Math.round(b * F) && f < db.length; f++) if (db[f] < db[best]) best = f;
-    return best / F;
-  };
-  const w0 = words[i0], w1 = words[i1], prev = words[i0 - 1], next = words[i1 + 1], blk = blocks[w0.b];
-  const s = prev && prev.b === w0.b ? quietest(Math.max(w0.s - 0.3, (prev.s + prev.e) / 2), w0.s + 0.05) : blk.s;
-  const e = next && next.b === w1.b ? quietest(w1.e - 0.05, Math.min(w1.e + 0.3, (next.s + next.e) / 2)) : blocks[w1.b].e;
-  return [s, e];
-}
-
-/**
  * The user's own edits on top of the automatic cut. Each edit {keep, s, e} puts that stretch of
  * source time in the video (keep) or takes it out, in the order they were made; stretches that end
- * up touching are joined. The automatic cut can keep improving underneath (Whisper refines it
- * window by window) and the edits still apply. Returns sorted {s, e}, none shorter than `minLen`.
+ * up touching are joined. Returns sorted {s, e}, none shorter than `minLen`.
  */
 export function applyEdits(blocks, edits, minLen = 0.12) {
   let segs = blocks.map(b => ({ s: b.s, e: b.e })).sort((a, b) => a.s - b.s);
@@ -221,25 +219,6 @@ export function timeline(blocks, fps = 30) {
     t += frames / fps;
     return seg;
   });
-}
-
-/**
- * Whether the run of words `g` ({from, to}, indices into `words`) sits where one language hands off
- * to another: the speech just before it and the speech just after it are in different languages.
- * Only there can a word Whisper was unsure of move the cut; inside a stretch of one language it
- * does not matter. The neighbour on each side is the next word of the same block, or else the
- * next piece; `kept(i)` says whether piece i is in the kept language. At the very start or end
- * of the video there is no hand-off.
- */
-export function atHandoff(g, words, nPieces, kept) {
-  const side = (w, edge, dir) => {
-    if (w && w.b === edge.b) return kept(w.piece);
-    const p = edge.piece + dir;
-    return p >= 0 && p < nPieces ? kept(p) : null;
-  };
-  const before = side(words[g.from - 1], words[g.from], -1);
-  const after = side(words[g.to + 1], words[g.to], 1);
-  return before != null && after != null && before !== after;
 }
 
 /**

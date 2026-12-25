@@ -1,9 +1,9 @@
 // Speech worker: holds the 16 kHz audio and the Whisper model, and answers the page's requests:
 // split the audio into pieces, who speaks when (voices.js: a piece where the voice changes is split
-// there), the language of each piece, the live transcript of the kept language, and the voice of a
-// few doubtful words. The transcript goes out window by window: first the words,
-// then which of them Whisper was unsure about, then other spellings for those, so the page can show
-// the text while the rest is still being heard. Nothing here waits for the user.
+// there, and each voice's reach across the hand-offs is traced), the language of each piece, and
+// the transcript of the kept language. The transcript goes out window by window: the words, and for
+// the word review (?review=words) which of them Whisper was unsure about and other spellings for
+// those. Nothing here waits for the user.
 // On phones the page closes this worker now and then and starts a new one (the memory ONNX Runtime
 // takes never shrinks while the worker lives), so the audio can be handed back and given again, and
 // the language and transcript requests can cover just part of the video.
@@ -134,16 +134,6 @@ async function handle(m) {
       } finally {
         try { await VM.model.dispose(); } catch (e) { /* gone with the worker anyway */ }
       }
-    } else if (m.type === 'wordvoice') {
-      // the voice prints of a few doubtful words (voices.js, wordVoice)
-      const VM = await loadVoice(await transformers());
-      try {
-        const prints = [];
-        for (const [s, e] of m.spans) { check(m.id); prints.push(await voicePrint(VM, audio, s, e)); }
-        post('wordvoice', { id: m.id, prints });
-      } finally {
-        try { await VM.model.dispose(); } catch (e) { /* gone with the worker anyway */ }
-      }
     } else if (m.type === 'transcribe') {
       await ensureModel(m.device, m.size);
       const wins = packWindows(audio, m.blocks.map((b, i) => ({ ...b, i })));
@@ -157,16 +147,18 @@ async function handle(m) {
         const { words, texts } = await transcribeWindow(W, win, m.lang);
         check(m.id);
         post('words', { id: m.id, k, n: wins.length, base, from, to, words: words.map(({ w, s, e, b }) => ({ w, s, e, b })) });
-        // how sure Whisper was of each word, then (for the word review) other spellings for the doubtful ones
-        const ctx = await scoreWords(W, win.audio, texts, words, m.lang);
-        check(m.id);
-        post('probs', { id: m.id, k, base, p: words.map(w => w.p ?? 1) });
-        if (m.alts) for (const g of weakGroups(words, m.thr, m.skip)) {
-          const alts = await alternatives(W, ctx, g.wi, 1);
+        // for the word review: how sure Whisper was of each word, then other spellings for the doubtful ones
+        if (m.probs) {
+          const ctx = await scoreWords(W, win.audio, texts, words, m.lang);
           check(m.id);
-          post('alts', { id: m.id, k, from: base + g.from, wi: base + g.wi, alts });
+          post('probs', { id: m.id, k, base, p: words.map(w => w.p ?? 1) });
+          if (m.alts) for (const g of weakGroups(words, m.thr, m.skip)) {
+            const alts = await alternatives(W, ctx, g.wi, 1);
+            check(m.id);
+            post('alts', { id: m.id, k, from: base + g.from, wi: base + g.wi, alts });
+          }
+          delete ctx.hs;
         }
-        delete ctx.hs;
         base += words.length;
       }
       post('transcribed', { id: m.id, seconds: (performance.now() - t0) / 1000, next: k1 < wins.length ? k1 : null, base });

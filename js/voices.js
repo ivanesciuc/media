@@ -1,14 +1,16 @@
 // Voices first: who speaks when, from voice prints alone, before (and apart from) the languages.
 // The speech pieces are cut into segments of about 0.8 s; each gets a WeSpeaker voice print
 // (asr-core.js), and the segments are grouped into voices with no help from Whisper. A piece in
-// which the voice changes without a pause is split where it changes (`join`: the cut there leans
-// into the other voice, see buildBlocks, so that where one speaks over the other the kept language
-// isn't cut short). Then, once Whisper has the language of each piece, each voice is named by the
+// which the voice changes without a pause is split where it changes. At every hand-off between two
+// voices (a split, or two pieces with hardly a pause between them) each voice's reach across it is
+// traced (edgeReach): where one speaks over the other, or the change was placed a little late, the
+// kept voice's last or first words still stay whole (placeEdges, analyze.js). Then, once Whisper
+// has the language of each piece, each voice is named by the
 // pieces of it Whisper is sure of (voiceLangs), and a voice's language decides its pieces. A voice
 // whose sure pieces are in more than one language (a person who speaks both, or two people the
 // prints can't tell apart) is not used: its pieces keep Whisper's answer. Two voices at once can't
-// be told apart this way: the print of a mix takes after one of the two.
-// Shared by the speech worker (findVoices) and the page (voiceLangs, wordVoice).
+// be told apart this way: the print of a mix takes after the louder one.
+// Shared by the speech worker (findVoices) and the page (voiceLangs).
 
 export const V = {
   DIM: 256,
@@ -27,8 +29,13 @@ export const V = {
   SHARE: 0.7,    // ... and this share of the speech has a clear voice (in a real video nearly all)
   NAME: 0.8,     // a voice is named a language when that much of its sure speech is in it
   NAMEN: 3,      // ... from at least this many sure pieces
-  WORD: 0.45,    // a doubtful word is checked by its voice from this long (s)
-  WORDM: 0.25,   // ... and settled when its voice beats the other language's by this much
+  BOTH: 0.3,     // a piece about this close to two voices of different languages, and to neither
+                 // clearly more, has both at once (one over the other): it is kept, whichever is
+  HARD: 0.35,    // a hand-off: two pieces of different voices with less than this between them (s)
+  RWIN: 0.4,     // ... where each voice's reach across it is traced with prints this long (s)
+  RSTEP: 0.1,    // ... every this many seconds
+  REACH: 1.0,    // ... at most this far past the hand-off (s)
+  RTOL: 0,       // ... while that side's voice is heard: its margin over the other at least -RTOL
 };
 
 const dot = (a, b) => { let q = 0; for (let k = 0; k < a.length; k++) q += a[k] * b[k]; return q; };
@@ -81,8 +88,8 @@ function best2(sc) {
  * Who speaks when. `printer(spans)` resolves to one unit voice print (Float32Array) per [s, e].
  * Returns the pieces (split where the voice changes: such parts have `split`, and `join` when they
  * start where the part before ends), and for each piece `{ sims, v }`: its similarity to each voice
- * and its voice (-1: none, under MIN or no clear voice); and `voices`
- * (`{ c, dur }`: the mean print and the speech time of each). `onProgress(f)` gets 0..1.
+ * and its voice (-1: none, under MIN or no clear voice); `voices` (`{ c, dur }`: the mean print
+ * and the speech time of each); and `reach` (edgeReach). `onProgress(f)` gets 0..1.
  */
 export async function findVoices(pieces, printer, onProgress) {
   const segs = voiceSegments(pieces);
@@ -90,7 +97,7 @@ export async function findVoices(pieces, printer, onProgress) {
   const P = [];
   for (let k = 0; k < segs.length; k += 16) {
     P.push(...await printer(segs.slice(k, k + 16).map(g => [g.s, g.e])));
-    onProgress?.(0.7 * P.length / segs.length);
+    onProgress?.(0.6 * P.length / segs.length);
   }
   // group a sample spread over the whole video; the other segments join the nearest group
   const step = Math.max(1, segs.length / V.MAXC), pick = [];
@@ -155,9 +162,46 @@ export async function findVoices(pieces, printer, onProgress) {
         info.push({ sims: sc, v: s1 - s2 >= V.CLEAR ? b1 : -1 });
       });
     }
-    if (++done % 16 === 0) onProgress?.(0.7 + 0.3 * done / nPieces);
+    if (++done % 16 === 0) onProgress?.(0.6 + 0.2 * done / nPieces);
   }
-  return { pieces: out, info, voices, check, segments: segs.length };
+  const reach = await edgeReach(out, info, voices, printer, f => onProgress?.(0.8 + 0.2 * f));
+  return { pieces: out, info, voices, check, segments: segs.length, reach };
+}
+
+/**
+ * How far each voice reaches across each hand-off: pieces i and i+1 of two different clear voices
+ * with less than HARD seconds between them. From the piece's edge outwards in RSTEP steps, prints
+ * of RWIN seconds centred there, while that piece's voice still beats the other one; the
+ * reach ends halfway between the last such point and the first where the other voice wins (or
+ * RWIN/2 past the last, at REACH). Returns { [i]: { fwd, back } }: `fwd`, where the voice of piece i
+ * stops being heard after its end (>= its end); `back`, where the voice of piece i+1 starts being
+ * heard before its start (<= its start). Only the side that is kept will use it (placeEdges).
+ */
+export async function edgeReach(pieces, info, voices, printer, onProgress) {
+  const out = {};
+  const end = pieces.at(-1)?.e ?? 0;
+  const trace = async (x, dir, mine, other, limit) => {
+    let last = null, first = null;
+    for (let t = x; dir > 0 ? t <= Math.min(limit, x + V.REACH) + 1e-6 : t >= Math.max(limit, x - V.REACH) - 1e-6; t += dir * V.RSTEP) {
+      const [u] = await printer([[Math.max(0, t - V.RWIN / 2), Math.min(end, t + V.RWIN / 2)]]);
+      if (dot(u, mine) - dot(u, other) > -V.RTOL) last = t;
+      else if ((t - x) * dir > 0) { first = t; break; }
+    }
+    if (last == null) return x;
+    const c = first != null ? (last + first) / 2 : last + dir * V.RWIN / 2;
+    return dir > 0 ? Math.max(x, c) : Math.min(x, c);
+  };
+  for (let i = 0; i + 1 < pieces.length; i++) {
+    const p = pieces[i], q = pieces[i + 1], a = info[i].v, b = info[i + 1].v;
+    if (q.s - p.e >= V.HARD || a < 0 || b < 0 || a === b) continue;
+    out[i] = {
+      fwd: await trace(p.e, 1, voices[a].c, voices[b].c, q.e),
+      back: await trace(q.s, -1, voices[b].c, voices[a].c, p.s),
+    };
+    if (i % 8 === 0) onProgress?.(i / pieces.length);
+  }
+  onProgress?.(1);
+  return out;
 }
 
 const real = c => !!c && c.sep >= V.SEP && c.agree >= V.AGREE && c.share >= V.SHARE;
@@ -213,7 +257,8 @@ async function placeChange(printer, p, a, b, ca, cb) {
  * calibrate()'s result for `pieces`; `vo` is findVoices()'s. Returns `on: false` when the voices
  * can't help (not clearly apart, or fewer than two languages named), else `{ names, items, changed, time, agree }`: `items`
  * are cal.items with each piece's language set by its voice where that voice is named and clear
- * (`voice: true`), and `unsure` where a weak voice disagrees with Whisper.
+ * (`voice: true`), `unsure` where a weak voice disagrees with Whisper, and `both` where two voices
+ * of different languages are heard at once.
  */
 export function voiceLangs(pieces, cal, vo) {
   if (!vo || cal.langs.length < 2) return null;
@@ -254,6 +299,10 @@ export function voiceLangs(pieces, cal, vo) {
   const items = cal.items.map(it => ({ ...it })), changed = [];
   vo.info.forEach((x, i) => {
     const it = items[i];
+    // two voices at once: the kept language is in it, whichever that is
+    const by = {};
+    if (x.sims && x.v < 0) x.sims.forEach((sc, k) => { const l = names[k]; if (l && l !== 'mixed' && !(by[l] >= sc)) by[l] = sc; });
+    if (Object.values(by).filter(sc => sc >= V.BOTH).length >= 2) { it.both = true; changed.push(i); return; }
     if (!x.sims || x.v < 0 || !names[x.v] || names[x.v] === 'mixed') {
       // no voice, or a voice that speaks both: Whisper's answer stays; but a piece split from a mixed
       // one has Whisper's answer of the whole: it becomes a question unless its voice is clear
@@ -269,17 +318,4 @@ export function voiceLangs(pieces, cal, vo) {
   const tot = dur.reduce((a, b) => a + Math.max(0.05, b), 0), time = Object.fromEntries(cal.langs.map(l => [l, 0]));
   items.forEach((it, i) => { time[it.lang] = (time[it.lang] ?? 0) + Math.max(0.05, dur[i]) / tot; });
   return { on: true, names, agree, items, changed, time };
-}
-
-/** For a doubtful word (its unit print `u`) in a piece of language `lang`: true when its own voice
- *  says that language clearly (only asked for words of WORD seconds or more). */
-export function wordVoice(u, lang, voices, names) {
-  let own = -1, other = -1;
-  voices.forEach((v, k) => {
-    const l = names[k];
-    if (!l || l === 'mixed') return;
-    const s = dot(u, v.c);
-    if (l === lang) own = Math.max(own, s); else other = Math.max(other, s);
-  });
-  return own > -1 && other > -1 && own - other >= V.WORDM;
 }

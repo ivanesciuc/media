@@ -1,20 +1,21 @@
 // Page controller: upload -> languages -> review -> format -> export.
 // The analysis runs in the background (the speech model starts loading as soon as the page opens):
 // the audio is split into pieces while the user says which languages the video has; then who
-// speaks when (voices.js: a piece where the voice changes is split there), the language of each
-// piece among those (a clear voice decides it too), and the kept language is transcribed window
-// by window.
+// speaks when (voices.js: a piece where the voice changes is split there, and each voice's reach
+// across every hand-off is traced), the language of each piece among those (a clear voice decides
+// it too), and then the cut, with nothing left to ask: a piece whose language stays unclear is
+// kept, and each edge moves outwards until the kept language's words are whole (placeEdges). The
+// kept language is transcribed afterwards, window by window, for the words on the timeline only:
+// the transcript doesn't change the cut.
 // The review step shows the cut on a timeline of the whole video (editor.js): the original video
 // darkens where the cut leaves it out, the edges of what stays can be dragged, and a preview of the
-// result plays below. The cut keeps improving while Whisper works through the kept language; the
-// user's edits sit on top of it. Whisper's open questions (a phrase whose language is unclear, or a
-// word it was unsure of right at a hand-off) are red on the timeline. The output is the video cut
+// result plays below; the user's edits sit on top of the automatic cut. The output is the video cut
 // down to one language, with the voice cleaned up. The earlier word-by-word review of the text is
 // kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff } from './analyze.js';
-import { V as VOICE, voiceLangs, wordVoice } from './voices.js';
+import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, timeline, weakGroups } from './analyze.js';
+import { voiceLangs } from './voices.js';
 import { createEditor } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
@@ -35,9 +36,9 @@ const human = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.
 const pct = f => `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
 const MB = { webgpu: 322, wasm: 249, phone: 78 }; // speech model download, in MB
 const LANGS = ['pt', 'en', 'es'];
-const WEAK = 0.4; // words Whisper gave less probability than this are doubtful
-const SURE = 0.85; // a piece in doubt whose words all came out this sure is in the kept language
-// The review: 'language' asks only what changes the cut. 'words' (?review=words) is the full word
+const WEAK = 0.4; // words Whisper gave less probability than this are doubtful (?review=words)
+// The review asks nothing: the cut is decided, and the user moves its edges if they want to.
+// 'words' (?review=words) is the full word
 // review, every doubtful word with Whisper's other reading and a field to type the right one; it is
 // kept for when the words themselves matter again (captions). See docs/word-review.md.
 const WORDS = new URLSearchParams(location.search).get('review') === 'words';
@@ -48,7 +49,7 @@ const S = {
   pieces: null, db: null, duration: 0, prepared: false, voP: null, vo: null, voices: null,
   spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
-  langDec: {}, auto: {}, fixes: {}, doubts: [], ops: [], f16: false,
+  langDec: {}, fixes: {}, doubts: [], ops: [], f16: false,
   threads: 0, audioKept: null, audioCopy: null, // speech worker threads (0: ONNX Runtime's choice); the audio copy
   fmt: '9x16', fit: 'fill', pan: 0.5,
   res: 1080, voice: true, out: null,
@@ -80,7 +81,8 @@ function onWorkerMsg({ data: m }) {
   else if (m.type === 'probs') onProbs(m);
   else if (m.type === 'alts') onAlts(m);
   // the voices can only help: their failures are left out, not shown
-  else if (m.type === 'error' && !RETRY_ERR.test(m.message || '') && m.req !== 'voice' && m.req !== 'wordvoice') fail(new Error(m.message), m.req);
+  // and so can the transcript (it only puts the words on the timeline)
+  else if (m.type === 'error' && !RETRY_ERR.test(m.message || '') && m.req !== 'voice' && m.req !== 'transcribe') fail(new Error(m.message), m.req);
   for (let i = waits.length - 1; i >= 0; i--) {
     const w = waits[i];
     const mine = w.id != null ? w.id === m.id : w.req === m.req;
@@ -177,7 +179,7 @@ async function retrying(where, job, again) {
       return await job(n);
     } catch (e) {
       if (!retryable(e)) throw e;
-      if (n > 3 || !again()) { if (again()) fail(e, where); throw e; }
+      if (n > 3 || !again()) { if (again() && where !== 'transcribe') fail(e, where); throw e; }
       console.warn(`speech worker: ${e.message} (${where}), try ${n + 1} of 4`);
       const was = [S.stKey, S.stF];
       status('retry');
@@ -389,7 +391,7 @@ async function analyze() {
 async function findLangs() {
   const langs = S.langs.slice(), id = ++jobs;
   cancel(S.lidJob);
-  S.lidJob = id; S.lidLangs = langs; S.cal = null; S.probs = null;
+  S.lidJob = id; S.lidLangs = langs; S.cal = null; S.probs = null; S.cutReady = false;
   if (S.step === 1) renderLangs();
   let probs;
   if (langs.length === 1) probs = S.pieces.map(() => ({ [langs[0]]: 1 }));
@@ -420,9 +422,23 @@ async function findLangs() {
   if (v?.on) { S.cal.items = v.items; S.cal.time = v.time; }
   changed();
   if (S.step === 1) renderLangs();
-  if (S.step === 2) liveMeta();
-  if (S.keep && langs.includes(S.keep)) transcribe();
+  if (S.keep && langs.includes(S.keep)) cutReady();
   else status('waitLang');
+}
+
+/** The languages and the kept one are known: the cut is placed (blocksNow), and the review can
+ *  start. The transcript of the kept language follows, for the words on the timeline. */
+function cutReady() {
+  status('edges', 0);
+  // a piece whose language stays unclear is kept (better a few words of the other language than a
+  // word of the kept one lost), and so is one where both voices speak at once, and a short other
+  // voice in the middle of the kept one
+  S.autoKeep = bridge(S.pieces, S.pieces.map((p, i) => { const it = S.cal.items[i]; return it.lang === S.keep || !!it.unsure || !!it.both; }));
+  S.cutReady = true;
+  changed();
+  status('edges', 1);
+  if (S.step === 2) liveMeta();
+  transcribe();
 }
 
 /** Who speaks when (voices.js), once per video, before the languages: a piece in which the voice
@@ -444,7 +460,7 @@ function voicesOnce() {
       }
       if (S.file !== file || !r.vo) return;
       S.pieces = r.vo.pieces;
-      S.vo = { info: r.vo.info, voices: r.vo.voices, check: r.vo.check, seconds: r.seconds };
+      S.vo = { info: r.vo.info, voices: r.vo.voices, check: r.vo.check, reach: r.vo.reach || {}, seconds: r.seconds };
       changed();
     } catch (e) {
       console.warn('voices left out:', e?.message || e);
@@ -515,61 +531,59 @@ function pickKeep(l) {
   S.keep = l;
   renderLangs();
   // before the languages are known the transcript waits for them (findLangs starts it)
-  if (changed) { resetText(); if (S.cal) transcribe(); }
+  if (changed) { resetText(); if (S.cal) cutReady(); }
   setTimeout(() => go(2), 250);
 }
 
 // ------------------------------------------------------------------------------- transcription
 
-/** Whether piece i is in the kept language: the user's decision, else what the transcript settled,
- *  else the detected language. With `withUnsure`, pieces whose language is in doubt count too. */
-const keptPiece = (i, withUnsure = false) => S.langDec[i] ?? S.auto[i]
-  ?? (S.cal.items[i].lang === S.keep || (withUnsure && S.cal.items[i].unsure));
-const keepFlags = (withUnsure = false) => S.pieces.map((p, i) => keptPiece(i, withUnsure));
+/** Whether piece i stays: the user's switch on the timeline, else the automatic cut's (cutReady). */
+const keptPiece = i => S.langDec[i] ?? !!S.autoKeep?.[i];
+const keepFlags = () => S.pieces.map((p, i) => keptPiece(i));
 
 function resetText() {
   cancel(S.tjob);
   S.tjob = null; S.words = []; S.asrDone = false; S.wordsLang = null; S.asrK = 0; S.asrN = 0;
-  S.langDec = {}; S.auto = {}; S.fixes = {}; S.ops = [];
+  S.langDec = {}; S.fixes = {}; S.ops = []; S.cutReady = false; S.autoKeep = null; S.asrHeld = false;
   resetLive();
   changed();
 }
 
-async function transcribe() {
+/** The words of the kept language, window by window, for the timeline (the cut doesn't wait for
+ *  them). With `resume`, it goes on from the window where it was held (holdWords). */
+async function transcribe(resume = false) {
   cancel(S.tjob);
   const lang = S.keep, id = ++jobs;
-  S.tjob = id; S.wordsLang = lang; S.words = []; S.asrDone = false; S.asrK = 0; S.asrN = 0; S.asrBase = 0;
-  S.probsK = 0; S.winBase = []; S.winN = []; S.redo = {};
-  S.auto = {};
-  S.tflags = keepFlags(true);
-  S.tblocks = buildBlocks(S.pieces, S.tflags, { duration: S.duration });
-  // pieces whose language is itself in doubt get one question for the whole piece
-  S.unsure = S.pieces.map((p, i) => S.tflags[i] && S.cal.langs.length > 1 && !!S.cal.items[i].unsure);
-  // and a piece whose language the voices decided counts as answered: its words aren't asked about
-  // either (a word is too short for its voice to tell who said it, so the voices can't answer those)
-  const byVoice = new Set(S.voices?.on ? S.voices.changed : []);
-  S.skip = S.pieces.filter((p, i) => S.unsure[i] || (byVoice.has(i) && S.tflags[i])).map(p => [p.s, p.e]);
-  resetLive();
-  changed();
-  status('asr', 0);
+  S.tjob = id;
+  if (!resume) {
+    S.wordsLang = lang; S.words = []; S.asrDone = false; S.asrK = 0; S.asrN = 0; S.asrBase = 0;
+    S.probsK = 0; S.winBase = []; S.winN = []; S.redo = {};
+    // what the automatic cut keeps: the words heard are the ones that stay
+    S.tblocks = autoBlocks();
+    resetLive();
+    changed();
+  }
+  status('asr', S.asrN ? S.asrK / S.asrN : 0);
   try {
-    // on phones one window per worker (a fresh one before the first, after the language step)
-    const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: S.skip, alts: WORDS, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
-    let k0 = 0, base = 0;
-    for (;;) {
+    // on phones one window per worker (a fresh one before the first, after the language step); how
+    // sure Whisper was of each word is asked only by the word review
+    const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: [], alts: WORDS, probs: WORDS, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
+    let k0 = resume ? S.asrK : 0, base = resume ? S.asrBase : 0;
+    if (resume && S.asrN && k0 >= S.asrN) k0 = null;
+    while (k0 != null) {
       const r = await retrying('transcribe', async n => {
         if (PHONE) { await fresh(); if (S.tjob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
         // after a stop, from the first window whose scores haven't come (if its words have, they
         // stay as they are: see onWords)
-        if (n > 1) { k0 = S.probsK; base = S.winBase[k0] ?? S.asrBase; if (S.asrN && k0 >= S.asrN) return { next: null }; }
+        if (n > 1) { k0 = WORDS ? S.probsK : S.asrK; base = S.winBase[k0] ?? S.asrBase; if (S.asrN && k0 >= S.asrN) return { next: null }; }
         return ask({ ...msg, k0, k1: PHONE ? k0 + 1 : undefined, base }, 'transcribed');
       }, () => S.tjob === id);
-      if (r.next == null) break;
       k0 = r.next; base = r.base;
     }
-  } catch (e) { return; }
-  if (S.tjob !== id) return;
-  await checkWords(id);
+  } catch (e) {
+    if (e?.code !== 'cancelled') console.warn('words left out:', e?.message || e);
+    return;
+  }
   if (S.tjob !== id) return;
   S.asrDone = true;
   changed();
@@ -580,39 +594,14 @@ async function transcribe() {
   if (S.step === 4) renderSummary();
 }
 
-/** The doubtful words at a hand-off that are long enough for their voice to say who said them
- *  (VOICE.WORD seconds): where it is clearly the voice of the kept language, the question goes (an
- *  unanswered one keeps its words, so nothing else changes). It can only help: a failure leaves
- *  the questions as they are. */
-async function checkWords(id) {
-  if (!S.voices?.on || !S.vo) return;
-  const recs = S.doubts.filter(d => d.kind === 'edge' && d.keep == null && S.words[d.to].e - S.words[d.from].s >= VOICE.WORD);
-  if (!recs.length) return;
-  const spans = recs.map(d => {
-    let s = S.words[d.from].s, e = S.words[d.to].e;
-    if (e - s < VOICE.MIN) { const m = (s + e) / 2; s = m - VOICE.MIN / 2; e = m + VOICE.MIN / 2; }
-    return [Math.max(0, s), Math.min(S.duration, e)];
-  });
-  try {
-    const r = await ask({ type: 'wordvoice', id, spans }, 'wordvoice');
-    if (S.tjob !== id) return;
-    recs.forEach((d, j) => { if (d.keep == null && wordVoice(r.prints[j], S.keep, S.vo.voices, S.voices.names)) dropDoubt(d); });
-    S.voices.words = recs.length;
-    liveMeta();
-    changed();
-  } catch (e) {
-    if (e?.code !== 'cancelled') console.warn('word voices left out:', e?.message || e);
-  }
-}
-
 // ------------------------------------------------------------------------------- 03 live text
 
-const L = { paras: [], langEl: new Map(), wordEl: [], winTo: [], caret: null };
+const L = { paras: [], wordEl: [], winTo: [], caret: null };
 
 function resetLive() {
   closePop();
   S.doubts = [];
-  L.paras = []; L.langEl = new Map(); L.wordEl = []; L.winTo = [];
+  L.paras = []; L.wordEl = []; L.winTo = [];
   L.caret = el('span', { class: 'caret', 'aria-hidden': 'true' });
   $('#live').replaceChildren(el('div', { class: 'live-empty', 'aria-hidden': 'true' }, el('i'), el('i'), el('i')));
   liveMeta();
@@ -623,9 +612,9 @@ function renderLive() {
   liveMeta();
 }
 
-const openDoubts = () => S.doubts.filter(d => (d.kind === 'word' ? d.fixed == null : d.kind === 'edge' ? d.keep == null : S.langDec[d.piece] == null)).length;
+const openDoubts = () => S.doubts.filter(d => d.fixed == null).length;
 
-/** The line above the text: what Whisper is doing, and how many doubts are open. */
+/** The line above the text: what Whisper is doing, and (in the word review) how many doubts are open. */
 function liveMeta() {
   const box = $('#liveBar');
   if (!box) return;
@@ -645,7 +634,7 @@ function liveMeta() {
   box.replaceChildren(...[
     el('span', { class: `state${S.asrDone ? ' done' : ''}` }, state),
     S.voices?.on ? el('span', { class: 'voices', title: t('voicesTip') }, t('voicesOn', { n: S.cal.langs.length })) : null,
-    S.doubts.length || S.asrDone ? el(n && !WORDS ? 'button' : 'span', { class: `count${n ? '' : ' none'}`, type: n && !WORDS ? 'button' : null, onclick: n && !WORDS ? () => editor?.nextDoubt() : null },
+    WORDS && (S.doubts.length || S.asrDone) ? el('span', { class: `count${n ? '' : ' none'}` },
       n ? t(n === 1 ? 'doubt1' : 'doubtN', { n }) : t('noDoubts')) : null,
   ].filter(Boolean));
 }
@@ -679,37 +668,6 @@ const appendInline = (host, node) => {
   host.append(node);
 };
 
-/** The span holding a piece whose language is in doubt: it turns red (one question for the whole
- *  piece) once its words are scored, unless Whisper was sure of them. */
-function pieceSpan(pi, host) {
-  let d = L.langEl.get(pi);
-  if (!d) {
-    d = el('span', { class: 'piece' });
-    appendInline(host, d);
-    L.langEl.set(pi, d);
-  }
-  return d;
-}
-
-/** Settles the pieces in doubt that the scored words can answer, and marks the rest red. */
-function settlePieces(to) {
-  S.pieces.forEach((p, pi) => {
-    if (!S.unsure[pi] || p.s >= to || S.auto[pi] != null || L.langEl.get(pi)?._rec) return;
-    const ws = S.words.filter(w => w && w.piece === pi && w.p != null);
-    // nothing heard in the kept language: not that language
-    if (!ws.length) { S.auto[pi] = false; return; }
-    const mean = Math.exp(ws.reduce((a, w) => a + Math.log(Math.max(w.p, 1e-4)), 0) / ws.length);
-    if (ws.length >= 2 && mean >= SURE) { S.auto[pi] = true; return; }
-    const d = L.langEl.get(pi);
-    if (!d) return;
-    d.classList.add('doubt');
-    d.setAttribute('role', 'button');
-    d.tabIndex = 0;
-    d._rec = { kind: 'lang', piece: pi, el: d };
-    S.doubts.push(d._rec);
-  });
-}
-
 function onWords(m) {
   if (m.id !== S.tjob) return;
   // a window run again after its worker stopped: its words are on the page already, and its scores
@@ -730,7 +688,7 @@ function onWords(m) {
     delay += step;
     L.wordEl[i] = span;
     const host = para(w.b ?? blockOf(w.piece));
-    appendInline(S.unsure[w.piece] ? pieceSpan(w.piece, host) : host, span);
+    appendInline(host, span);
   });
   moveCaret();
   liveMeta();
@@ -744,15 +702,8 @@ function onProbs(m) {
   if (S.redo[m.k] === false || m.k < S.probsK - 1) return;
   m.p.forEach((p, j) => { if (S.words[m.base + j]) S.words[m.base + j].p = p; });
   const ws = S.words.slice(m.base, m.base + m.p.length);
-  settlePieces(L.winTo[m.k] ?? Infinity);
-  for (const g of weakGroups(ws, WEAK, S.skip)) {
-    const G = { from: m.base + g.from, to: m.base + g.to, wi: m.base + g.wi };
-    // the word review marks every doubtful word; otherwise a doubtful word only matters where the
-    // speech before it and after it are in different languages (between two words of one language
-    // it cannot change the cut), and there the question is keep or cut
-    if (WORDS) wrapDoubt(G, 'word');
-    else if (atHandoff(G, S.words, S.pieces.length, i => keptPiece(i))) wrapDoubt(G, 'edge');
-  }
+  // the word review marks every doubtful word (only it asks for the scores)
+  for (const g of weakGroups(ws, WEAK, [])) wrapDoubt({ from: m.base + g.from, to: m.base + g.to, wi: m.base + g.wi }, 'word');
   liveMeta();
   changed();
   if (popRec) placePop(popRec.el);
@@ -830,25 +781,17 @@ function fillPop(rec) {
   const pop = $('#pop');
   const head = el('div', { class: 'pop-head' }, S.clip,
     el('div', { class: 'pop-t' },
-      el('h4', {}, rec.kind === 'word' ? t('whichRight') : t('langCard', { lang: t('lang.' + S.keep) })),
+      el('h4', {}, t('whichRight')),
       el('button', { class: 'linkbtn', type: 'button', onclick: () => playClip(rec) }, '↺ ' + t('listen'))),
     el('button', { class: 'x', type: 'button', 'aria-label': t('close'), onclick: closePop }, '×'));
-  let body;
-  if (rec.kind !== 'word') {
-    const now = rec.kind === 'edge' ? rec.keep : S.langDec[rec.piece];
-    body = [el('div', { class: 'choices' },
-      el('button', { class: `opt${now === true ? ' on' : ''}`, type: 'button', onclick: () => resolveKeep(rec, true) }, t('keep')),
-      el('button', { class: `opt${now === false ? ' on' : ''}`, type: 'button', onclick: () => resolveKeep(rec, false) }, t('cut')))];
-  } else {
-    // the two likeliest readings: what Whisper heard, and its best other guess
-    const opts = [rec.heard, ...(rec.alts || []).slice(0, 1)];
-    const input = el('input', { value: rec.fixed ?? '', placeholder: t('typeIt'), spellcheck: 'true', autocomplete: 'off', enterkeyhint: 'done' });
-    body = [
-      el('div', { class: 'choices' }, opts.map(o => el('button', { class: `opt${(rec.fixed ?? null) === o ? ' on' : ''}`, type: 'button', onclick: () => resolveWord(rec, o) }, o)),
-        rec.alts ? null : el('span', { class: 'small looking' }, t('looking'))),
-      el('form', { class: 'fix', onsubmit: e => { e.preventDefault(); resolveWord(rec, input.value); } }, input, el('button', { class: 'btn primary sm', type: 'submit' }, 'OK')),
-    ];
-  }
+  // the two likeliest readings: what Whisper heard, and its best other guess
+  const opts = [rec.heard, ...(rec.alts || []).slice(0, 1)];
+  const input = el('input', { value: rec.fixed ?? '', placeholder: t('typeIt'), spellcheck: 'true', autocomplete: 'off', enterkeyhint: 'done' });
+  const body = [
+    el('div', { class: 'choices' }, opts.map(o => el('button', { class: `opt${(rec.fixed ?? null) === o ? ' on' : ''}`, type: 'button', onclick: () => resolveWord(rec, o) }, o)),
+      rec.alts ? null : el('span', { class: 'small looking' }, t('looking'))),
+    el('form', { class: 'fix', onsubmit: e => { e.preventDefault(); resolveWord(rec, input.value); } }, input, el('button', { class: 'btn primary sm', type: 'submit' }, 'OK')),
+  ];
   pop.replaceChildren(head, ...body, el('i', { class: 'arrow', 'aria-hidden': 'true' }));
 }
 
@@ -876,10 +819,7 @@ function closePop() {
 function playClip(rec) {
   const v = S.clip;
   if (!v) return;
-  // a word at a hand-off is played with a second either side, so both voices are heard
-  const [a, b] = rec.kind === 'lang' ? [S.pieces[rec.piece].s - 0.25, S.pieces[rec.piece].e + 0.25]
-    : rec.kind === 'edge' ? [S.words[rec.from].s - 1, S.words[rec.to].e + 1]
-      : [S.words[rec.from].s - 0.8, S.words[rec.to].e + 0.5];
+  const a = S.words[rec.from].s - 0.8, b = S.words[rec.to].e + 0.5;
   S.clipEnd = Math.min(S.src.duration, b);
   try { v.currentTime = Math.max(0, a); } catch (e) { /* not ready yet */ }
   v.play().catch(() => {});
@@ -896,49 +836,22 @@ function resolveWord(rec, text) {
   liveMeta();
 }
 
-/** Keep or cut: a whole piece whose language is in doubt, or words at a hand-off. */
 // Every change the user makes on the review step goes into S.ops, which Undo takes back one at a
-// time: the editor's {keep, s, e} stretches and {split} points, and {dec} for answers to Whisper's
-// questions and pieces switched on the timeline (a list of what each changed, and from what).
-const spanOf = d => (d.kind === 'lang' ? S.pieces[d.piece] : { s: S.words[d.from].s, e: S.words[d.to].e });
-const isOpen = d => (d.kind === 'edge' ? d.keep == null : S.langDec[d.piece] == null);
-const markRec = (rec, keep) => { rec?.el?.classList.toggle('ok', keep === true); rec?.el?.classList.toggle('cut', keep === false); };
-const langRec = i => S.doubts.find(d => d.kind === 'lang' && d.piece === i);
-/** Keep (true) or cut (false) for questions ({rec}) or pieces ({piece}), as one step to undo. */
+// time: the editor's {keep, s, e} stretches and {split} points, and {dec} for pieces switched on the
+// timeline (what each changed, and from what).
+/** Keep (true) or cut (false) for pieces ({piece}), as one step to undo. */
 function decide(list) {
   const op = { dec: [] };
   for (const [x, keep] of list) {
-    if (x.rec?.kind === 'edge') {
-      op.dec.push({ rec: x.rec, was: x.rec.keep });
-      x.rec.keep = keep;
-      markRec(x.rec, keep);
-    } else {
-      const i = x.rec ? x.rec.piece : x.piece;
-      op.dec.push({ piece: i, was: S.langDec[i] });
-      S.langDec[i] = keep;
-      markRec(langRec(i), keep);
-    }
+    op.dec.push({ piece: x.piece, was: S.langDec[x.piece] });
+    S.langDec[x.piece] = keep;
   }
   S.ops.push(op);
 }
 function undoDec(op) {
   for (const d of [...op.dec].reverse()) {
-    if (d.rec) { d.rec.keep = d.was; markRec(d.rec, d.was); }
-    else {
-      if (d.was == null) delete S.langDec[d.piece]; else S.langDec[d.piece] = d.was;
-      markRec(langRec(d.piece), d.was);
-    }
+    if (d.was == null) delete S.langDec[d.piece]; else S.langDec[d.piece] = d.was;
   }
-}
-/** The answer to one of Whisper's questions. Other open questions on the same moment (a piece and
- *  a word in it) get the same answer: it is the same question. */
-function resolveKeep(rec, keep) {
-  const a = spanOf(rec);
-  const same = S.doubts.filter(d => d !== rec && d.kind !== 'word' && isOpen(d) && (b => b.s < a.e && b.e > a.s)(spanOf(d)));
-  decide([rec, ...same].map(d => [{ rec: d }, keep]));
-  closePop();
-  liveMeta();
-  changed();
 }
 
 // ------------------------------------------------------------------------------- the editor
@@ -951,44 +864,42 @@ function editorApi() {
   const other = i => S.cal.items[i].lang !== S.keep ? S.cal.items[i].lang : (S.cal.langs.find(l => l !== S.keep) || S.cal.items[i].lang);
   return {
     t: (k, o) => t(k, o),
-    editable: () => !!(S.cal && S.keep && S.pieces),
-    segments: () => (S.cal && S.keep && S.pieces ? blocksNow() : []),
+    editable: () => !!(S.cutReady && S.pieces),
+    segments: () => (S.cutReady && S.pieces ? blocksNow() : []),
     pieces: () => S.pieces || [],
-    // the language each piece counts as now: the user's answer, else Whisper's
+    // the language each piece counts as now: the user's switch, else the detected one
     pieceLang: i => {
-      if (!S.cal || !S.keep) return null;
+      if (!S.cutReady) return null;
       const kept = keptPiece(i);
       return { kept, code: kept ? S.keep : other(i) };
     },
     keep: () => S.keep,
     words: () => S.words,
     db: () => S.db,
-    // Whisper's questions on the timeline; the word review's own (kind 'word') stay in the text
-    doubts: () => S.doubts.filter(d => d.kind !== 'word').map(d => (d.kind === 'lang'
-      ? { rec: d, s: S.pieces[d.piece].s, e: S.pieces[d.piece].e, open: S.langDec[d.piece] == null }
-      : { rec: d, s: S.words[d.from].s, e: S.words[d.to].e, open: d.keep == null })),
-    answer: (rec, keep) => resolveKeep(rec, keep),
+    // nothing is asked on the timeline (the word review's doubts stay in its text)
+    doubts: () => [],
+    answer: () => {},
     pieceAt: tm => S.pieces?.find(p => p.s <= tm && tm <= p.e) || null,
     // a tap on a piece's language: it switches between kept and cut
-    flip: i => { decide([[{ piece: i }, !keptPiece(i)]]); liveMeta(); changed(); },
+    flip: i => { decide([[{ piece: i }, !keptPiece(i)]]); changed(); },
     splits: () => S.ops.filter(o => o.split != null).map(o => o.split),
     edit: op => { S.ops.push(op); changed(); },
-    undo: () => { const op = S.ops.pop(); if (op?.dec) { undoDec(op); liveMeta(); } changed(); },
+    undo: () => { const op = S.ops.pop(); if (op?.dec) undoDec(op); changed(); },
     canUndo: () => S.ops.length > 0,
   };
 }
 
 // ------------------------------------------------------------------------------- the cut
 
-/** What stays, as source-time stretches. The automatic cut: words the user cut at a hand-off come
- *  out, and the word timings move each hand-off to the quietest moment between the two voices.
- *  Then the user's own edits on the timeline, on top. */
+/** The automatic cut: the runs of kept pieces, each edge moved outwards until the kept language's
+ *  words are whole (placeEdges: as far as the kept voice reaches, then past the tail of the last
+ *  word). It depends on the pieces' languages only, never on the transcript. */
+const autoBlocks = () => placeEdges(buildBlocks(S.pieces, keepFlags(), { duration: S.duration }), S.pieces,
+  { reach: S.vo?.reach, db: S.db });
+
+/** What stays, as source-time stretches: the automatic cut, with the user's own edits on top. */
 function blocksNow() {
-  const drop = S.doubts.filter(d => d.kind === 'edge' && d.keep === false);
-  const gone = new Set(drop.flatMap(d => Array.from({ length: d.to - d.from + 1 }, (x, k) => d.from + k)));
-  const auto = refineBlocks(dropRanges(buildBlocks(S.pieces, keepFlags(false), { duration: S.duration }),
-    drop.map(d => dropSpan(S.words, d.from, d.to, S.tblocks, S.db))), S.words.filter((w, i) => w && !gone.has(i)), S.db);
-  return applyEdits(auto, S.ops);
+  return applyEdits(autoBlocks(), S.ops);
 }
 
 /** Output segments for the current state. */
@@ -999,9 +910,22 @@ function cut() {
 
 const fmtObj = () => FORMATS.find(f => f.id === S.fmt);
 
-/** The cut needs the language map and the word timings of the chosen language; until both are in,
- *  the export step waits instead of failing. */
-const ready = () => !!(S.cal && S.asrDone && S.wordsLang === S.keep);
+/** The cut needs the languages of the pieces and the kept one (not the transcript); until then the
+ *  export step waits instead of failing. */
+const ready = () => !!(S.cal && S.cutReady);
+/** While the video is made the transcript waits (on a phone for the memory, elsewhere for the
+ *  speed), then goes on from the window it had reached. */
+function holdWords() {
+  if (!S.tjob || S.asrDone) return;
+  cancel(S.tjob);
+  S.tjob = null;
+  S.asrHeld = true;
+}
+function resumeWords() {
+  if (!S.asrHeld) return;
+  S.asrHeld = false;
+  if (S.cutReady && S.wordsLang === S.keep) transcribe(true);
+}
 const frameOpt = () => ({ mode: S.fit, x: S.pan, y: 0.5 });
 
 // ------------------------------------------------------------------------------- 04 format
@@ -1059,6 +983,7 @@ async function make() {
   if (!ready()) { renderSummary(); return; }
   busy = true;
   editor?.free();
+  holdWords();
   stayAwake('make', true);
   $('#error').hidden = true;
   $('#make').disabled = true;
@@ -1103,6 +1028,7 @@ async function make() {
     busy = false;
     stayAwake('make', false);
     $('#make').disabled = false;
+    resumeWords();
   }
 }
 
@@ -1160,4 +1086,4 @@ else {
   send({ type: 'load', device: DEVICE, size: SIZE }).catch(e => console.warn('speech', e));
   ffmpegLoad().catch(e => console.warn('ffmpeg', e));
 }
-window.__te = S; window.__blocks = () => (S.cal && S.keep && S.pieces ? blocksNow() : []); // for tests
+window.__te = S; window.__blocks = () => (S.cutReady && S.pieces ? blocksNow() : []); // for tests
