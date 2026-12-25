@@ -510,6 +510,7 @@ async function findLangs() {
   const langs = S.langs.slice(), id = ++jobs;
   cancel(S.lidJob);
   S.lidJob = id; S.lidLangs = langs; S.cal = null; S.probs = null; S.cutReady = false;
+  stayAwake('analysis', true);
   if (S.step === 1) renderLangs();
   let probs;
   if (langs.length === 1) probs = S.pieces.map(() => ({ [langs[0]]: 1 }));
