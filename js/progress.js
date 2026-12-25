@@ -44,8 +44,9 @@ export function plan(S, { phone = false, mb = 80 } = {}) {
   return { key: runKey(S), ids, w, hi: {}, k: {}, shown: 0, dlAt: 0, vp: null, vpDone: false };
 }
 
-/** What makes an analysis the same one (a language step run again is another one). */
-export const runKey = S => [S.file?.name, S.file?.size, S.src?.duration, (S.langs || []).join(), S.keep, S.lidJob].join('|');
+/** What makes an analysis the same one: the video (S.run counts the videos loaded, the same file
+ *  loaded again included), its languages and the one kept. */
+export const runKey = S => [S.run, S.file?.name, S.file?.size, (S.langs || []).join(), S.keep].join('|');
 
 /** Each stage's progress (0-1, never less than before in this count) and the whole's. `done`:
  *  the cut is ready. */
@@ -177,7 +178,10 @@ export function createProgress(env) {
   /** Called whenever the state may have changed (and four times a second while open). */
   function update() {
     const want = S.step === 2 && !!S.keep && !env.ready();
-    if (want && (!P || P.key !== runKey(S))) { P = plan(S, { phone: env.phone, mb: env.mb() }); segs = []; stageTxt = ''; }
+    // a count of an analysis that isn't this one any more goes, even away from the review (other
+    // languages there and back again start their own)
+    if (P && P.key !== runKey(S)) P = null;
+    if (want && !P) { P = plan(S, { phone: env.phone, mb: env.mb() }); segs = []; stageTxt = ''; }
     if (!want) {
       if (mode === 'open') { if (S.step === 2 && env.ready()) finish(); else shut(); }
       return;

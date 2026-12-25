@@ -459,6 +459,7 @@ async function onFile(file) {
   cancel(S.voJob); cancel(S.lidJob); cancel(S.tjob);
   job?.ac.abort();
   clearTimeout(keepT);
+  S.run = (S.run || 0) + 1; // a new count in the analysis pop-up
   S.voP = null; S.vo = null; S.voices = null; S.voJob = null;
   S.pcm = null;
   S.lidJob = null; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
