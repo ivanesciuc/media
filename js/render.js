@@ -31,28 +31,6 @@ export async function openVideo(file) {
 /** Output frame rate: keep 24/25 fps footage as is, everything else becomes 30. */
 export const outFps = srcFps => (Math.abs(srcFps - 24) < 0.6 || Math.abs(srcFps - 25) < 0.6 ? Math.round(srcFps) : 30);
 
-/** Upright copies of the frames at `times` (seconds), at most `maxSide` px on the long side. */
-export async function grabFrames(src, times, maxSide = 960) {
-  const k = Math.min(1, maxSide / Math.max(src.W, src.H));
-  const w = Math.round(src.W * k), h = Math.round(src.H * k);
-  const sink = new VideoSampleSink(src.track);
-  const out = [];
-  const sorted = times.map((t, i) => [t, i]).sort((a, b) => a[0] - b[0]);
-  const res = new Array(times.length).fill(null);
-  let j = 0;
-  for await (const s of sink.samplesAtTimestamps(sorted.map(x => x[0]))) {
-    if (s) {
-      const c = canvas(w, h);
-      s.draw(c.getContext('2d'), 0, 0, w, h);
-      s.close();
-      res[sorted[j][1]] = typeof createImageBitmap === 'function' ? await createImageBitmap(c) : c;
-    }
-    j++;
-  }
-  out.push(...res);
-  return out;
-}
-
 export async function canEncode(W, H) {
   return canEncodeVideo('avc', { width: W, height: H, bitrate: 8e6 });
 }
@@ -157,11 +135,4 @@ export async function render({ src, segs, W, H, fps, frame, m4a, onProgress, sig
   await output.finalize();
   if (disk) return { blob: await disk.handle.getFile(), name: disk.name };
   return { blob: new Blob([output.target.buffer], { type: 'video/mp4' }), name: null };
-}
-
-/** Draws one framed frame (for the format picker). */
-export function still(img, { W, H, frame }) {
-  const comp = new Compositor(W, H);
-  comp.frame(img, frame, img.width, img.height);
-  return comp.out;
 }

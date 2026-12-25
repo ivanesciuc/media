@@ -209,9 +209,6 @@ main { position: relative; flex: 1; padding-top: clamp(28px, 4vw, 48px); padding
 /* the transcript reads like a page: Literata, one paragraph per kept stretch, its time in the margin */
 .livebar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 26px 0 18px; font: 600 15px/1.2 var(--sans); }
 .livebar:empty { display: none; }
-.livebar .state { display: inline-flex; align-items: center; gap: 10px; }
-.livebar .state::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--emer); animation: pulse 1.4s ease-in-out infinite; }
-.livebar .state.done::before { animation: none; background: var(--moss); }
 .livebar .count { padding: 8px 13px; border-radius: 999px; background: color-mix(in srgb, var(--red) 10%, var(--card)); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 28%, transparent); }
 .livebar .count.none { background: var(--sage); color: var(--moss); border-color: transparent; }
 .live { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: clamp(20px, 3.4vw, 40px); margin-bottom: 28px; min-height: 180px;
