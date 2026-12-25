@@ -25,14 +25,13 @@ server, no account and no cost to the person using it or to whoever hosts the pa
    jump, pinch or use − and + to zoom. Each stretch that stays is green with a grip at each end:
    drag a grip to make the stretch longer or shorter, and it plays the moment around the new
    edge. The waveform, the language of each piece and the words Whisper heard are drawn on the
-   timeline. Anything can be kept or cut, not only what Whisper asks about:
+   timeline. Anything can be kept or cut:
    - tap a piece's language (the label under the waveform) and that piece switches between kept
      and cut;
    - the part under the playhead is outlined, from the nearest edge on each side; *Manter esta
      parte* / *Cortar esta parte* keeps or cuts all of it, and ✂ *Dividir* splits it at the
      playhead first, so that only one side changes (split twice to pick out a stretch);
-   - ⏮ ⏭ jump to the previous and next cut and play it; *Desfazer* takes back the last change,
-     answers to the questions included.
+   - ⏮ ⏭ jump to the previous and next cut and play it; *Desfazer* takes back the last change.
 
    Below, the **preview of the final video** plays only the stretches that stay, one after the
    other, so you can scroll down, watch, go back up and adjust until it is right. The MP4 is
@@ -50,48 +49,50 @@ server, no account and no cost to the person using it or to whoever hosts the pa
    jumped over the cut parts, so it looked unedited. A `#t=0.001` on the video's address makes
    Safari show the first frame before anything plays.
 
-   The cut fills in while Whisper is still listening (one window of about 28 s at a time), and
-   the edits sit on top of it. Whisper's own questions are red on the timeline (and counted in the
-   bar above it, a tap goes to the next one); at the playhead a card asks *este trecho é em
-   Português?*, with the time and the words of that part, and keep or cut. An answer also
-   settles any other open question on the same moment. The questions are:
-   - a phrase whose language is in doubt. Pieces Whisper can settle itself are not asked: if the
-     kept language's words came out sure (two or more, geometric mean ≥ 0.85) the piece stays, and
-     if none were heard it goes. Nor are pieces the voices settled (see below);
-   - a word Whisper was unsure of, but only at a hand-off: when the speech just before it and just
-     after it are in different languages, so it could belong to either voice (a word long enough
-     for its voice to be clear is settled by it, see below). Between two words of the same
-     language it is let go. A "cut" answer drops the word, and anything between it and the other
-     language, at the quietest moment next to it.
+   **Nothing is asked.** The cut is placed as soon as the languages are known, and the review
+   opens on it: Media decides every piece itself and leans towards keeping. A piece whose
+   language stays unclear is kept, and so is a piece where both voices are heard at once (one
+   speaking over the other), since better a few words of the other language than a word of the
+   kept one lost. Then the kept language is transcribed, window by window, only to write its
+   words on the timeline: the transcript never moves the cut, and it waits while the MP4 is made.
+
+   **Edges.** An edge only ever moves outwards from the pieces that stay, so no word of the kept
+   language is cut short:
+   - at a hand-off (the other voice starting with less than 0.35 s between them), as far as the
+     kept voice is still heard. The voice's reach across each hand-off is traced with prints of
+     0.4 s every 0.1 s, from the hand-off outwards, while that voice beats the other; it reaches
+     on under the other voice where they overlap, and covers a change of voice placed a little
+     late. A hand-off into the kept language starts 0.05 s earlier still (a soft first consonant);
+   - after the last word of a stretch, past its tail (the sound falling into the quiet) up to just
+     before the next voice starts, when that is within 0.4 s (a rise of 6 dB out of the quiet).
+   - a short stretch of the other voice (1.5 s or less) in the middle of one piece of the kept
+     voice, with no pause either side, stays: the kept voice most likely went on under it.
+
+   Measured against a cut the user made by hand of the 55 s test sermon (keeping Portuguese; on
+   audible time, silence left out), the Portuguese cut away went from 3.2 s to 1.1 s (half of what
+   is left is English the user kept too), for 0.5 s more of English, mostly the fading end of an
+   interpreter's word. The three words that were cut short (*Espírito Sant-*, *Sagradas let-*,
+   *-que essa era*) are now whole. On harder cases made from the two test videos (12 cases:
+   hand-offs with no pause, half a second of overlap, Portuguese 4 dB louder, a second of
+   Portuguese over the English), against the same cut with the pieces' own edges, the kept
+   language cut away went from 4.1 s to 3.3 s keeping Portuguese and from 9.3 s to 3.0 s keeping
+   English, with about 0.8 s more of the other language left in per minute.
 
    **Voices.** Before the languages are looked for, Media finds who speaks when (WeSpeaker, a
-   6.7 MB voice model; 3–8 s for a minute of video). The speech is cut into stretches of about
-   0.8 s, each gets a voice print, and the prints are grouped into voices with no help from
-   Whisper. Where a piece holds two voices with no pause between them (the interpreter starts as
-   the preacher ends) it is split where the voice changes: each point is heard with a window
+   6.7 MB voice model; 5–15 s for a minute of video on a phone). The speech is cut into stretches
+   of about 0.8 s, each gets a voice print, and the prints are grouped into voices with no help
+   from Whisper. Where a piece holds two voices with no pause between them (the interpreter starts
+   as the preacher ends) it is split where the voice changes: each point is heard with a window
    before it and one after it (0.1 s apart, then 0.05 s), and the split stays only when the two
    windows clearly differ and each part, heard whole, is clearly one of the voices (parts of 0.6 s
-   or more). At such a split the cut leans 0.2 s into the other voice, so that where one speaks
-   over the other the kept language isn't cut short. Then Whisper names the voices: a voice whose
-   sure pieces are 80% or more in one language speaks that language, and a voice heard in both
-   (one person speaking both languages) is left out. The voices are used only when they are real:
-   each stretch nearer its own voice (made without it) than any other in 80% or more of cases,
-   the voices well apart, and a clear voice on 70% or more of the speech. A clear voice then
-   decides its pieces' language and settles their questions, and a weak one against Whisper's
-   answer makes the piece a question. The bar above the timeline says *2 voices, one per
-   language*. When the transcript is done, a doubtful word at a hand-off that lasts 0.45 s or
-   more is heard by its voice too: if it is clearly the kept language's voice, its question goes.
-   At that length a word of the other voice passed for this one 2% of the time; shorter words
-   stay questions (at 0.3 s, 20%). Two voices at once can't be told apart by the print, which
-   takes after one of them, so overlaps are left to the lean at the cut.
-
-   Tested on the two videos with a preacher and an interpreter, phone settings: 15 questions
-   became 9 (computer: 7 became 3), and no piece went the wrong way without a question. On harder
-   cases made from the same two videos (hand-offs with no pause, half a second of overlap at the
-   same level and with Portuguese 4 dB louder, a second of Portuguese over the English; 12 cases),
-   compared with the earlier voice check: the Portuguese cut away went from 6.4 s to 2.8 s and the
-   questions from 10 to 3, with about as much English left in (7.7 s against 7.2 s). With voice
-   prints made at random, 500 times, the voices switched themselves off every time.
+   or more). Then Whisper names the voices: a voice whose sure pieces are 80% or more in one
+   language speaks that language, and a voice heard in both (one person speaking both languages)
+   is left out. The voices are used only when they are real: each stretch nearer its own voice
+   (made without it) than any other in 80% or more of cases, the voices well apart, and a clear
+   voice on 70% or more of the speech. A clear voice then decides its pieces' language. The bar
+   above the timeline says *2 voices, one per language*. With voice prints made at random, 500
+   times, the voices switched themselves off every time; without them, the hand-offs get a lean
+   of 0.2 s into the other voice where the voice changes with no pause, and the rest is the same.
 
    The full word review that came before (every doubtful word, with Whisper's other reading and a
    field to type the right one) is kept for when the words matter again: add `?review=words` to
@@ -100,7 +101,7 @@ server, no account and no cost to the person using it or to whoever hosts the pa
    framing slider) or the whole picture over a blurred background.
 5. **Done**: the MP4 (H.264 + AAC, 1080p or 720p). The audio is cut with short fades so the joins
    don't click, lightly cleaned up (rumble filter, a gentle EQ and noise gate; can be turned off)
-   and brought to -14 LUFS. Unanswered questions go by the detected language.
+   and brought to -14 LUFS.
 
 ## How it works
 
@@ -109,8 +110,8 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 | `js/segment.js` | speech regions and short pieces from the audio energy | worker |
 | `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
 | `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made | worker (wasm) |
-| `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, checks that the voices are real (`findVoices`, worker); names each voice's language and lets a clear voice decide (`voiceLangs`) or settle a doubtful word (`wordVoice`, page) | worker, page |
-| `js/analyze.js` | calibrates the language scores on the video itself, finds the doubtful words that sit at a hand-off, builds the cut (leaning into the other voice at a voice split), finds the quiet point at each hand-off | page |
+| `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, traces each voice's reach across the hand-offs, checks that the voices are real (`findVoices`, `edgeReach`, worker); names each voice's language and lets a clear voice decide, or marks two voices at once (`voiceLangs`, page) | worker, page |
+| `js/analyze.js` | calibrates the language scores on the video itself, builds the cut and places its edges outwards so the kept language's words stay whole (`buildBlocks`, `bridge`, `placeEdges`) | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
@@ -150,9 +151,9 @@ tablets the page:
   its worker crashed, couldn't get its memory ("RangeError: Out of memory": iOS can take a moment
   to take back the memory of the worker before) or lost a download: after a pause (1.5, 3, then
   4.5 s) a new worker tries, up to four times in all, the last two on one thread (slower, much less
-  memory), before the error is shown. A transcript window whose words had already shown is run
-  again for its scores only (they decide the questions), so the result is the same as without the
-  crash. The worker also tries the download of Transformers.js three times;
+  memory), before the error is shown (a transcript that fails is left out quietly: it only writes
+  the words on the timeline). A transcript window whose words had already come is not run again.
+  The worker also tries the download of Transformers.js three times;
 - closes ffmpeg once the audio is read, and both ffmpeg and the speech worker before the video is
   encoded;
 - streams the output into a file instead of memory (Safari 26 and later);

@@ -57,12 +57,14 @@ a timeline, with the original above it darkened where the cut leaves it out, gri
 edges of each stretch that stays, and a preview of the result below. With `?review=words` the text
 with the word doubts is shown above the editor, which is still there.
 
-The words only have to be roughly right: what matters is where each language starts and ends.
-So the default review asks, in red on the timeline:
+Since then the default review asks nothing at all (see the README): the cut keeps whatever is
+unclear and places its edges by the voices, and the transcript only writes the words on the
+timeline. Before that, the words only had to be roughly right (what matters is where each
+language starts and ends), so the default review asked, in red on the timeline:
 
 - about a whole phrase whose language is unclear (keep or cut), as before; and
 - about a word Whisper was unsure of only when the speech just before it and just after it are in
-  different languages (`atHandoff` in `js/analyze.js`): a word at a hand-off, which could belong
+  different languages (`atHandoff`, then in `js/analyze.js`): a word at a hand-off, which could belong
   to either voice. Between two words of one language it is let go. A "cut" answer drops the word,
   and everything between it and the other language, at the quietest moment next to it
   (`dropSpan`, `dropRanges`).
