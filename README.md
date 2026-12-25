@@ -13,11 +13,25 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 
 ## The flow
 
+Four steps. A bar at the bottom of the screen has *Back*, the step you are on and *Continue* (on
+the last step, *Download MP4*); the rail at the top takes you to any step you have been to; and
+the browser's own back and forward buttons move between the steps (and between the two language
+questions) instead of leaving the page. Going back changes nothing: the cut, the edits and the
+video made are all still there. With a video loaded, a computer's browser asks before the page is
+closed or reloaded.
+
 1. **Video**: pick or drop a file. The speech model and ffmpeg start downloading as soon as the
    page opens, and the audio is read as soon as the file is in.
 2. **Languages**: two questions. *Which languages are spoken in this video?* (any of PT, EN, ES:
    the language of each piece is only looked for among these), then *Qual language te gustarías
    to keep?*, with how much of the audio each one has. With one language there is nothing to cut.
+   The analysis goes on from here (`js/progress.js`): until it is done the review step waits
+   behind a pop-up with a bar in one segment per stage (reading the audio, getting the speech
+   model ready if it isn't yet, finding the voices, telling the languages apart, placing the
+   cuts), each as wide as its usual share of the time, and how ready the whole is. A stage that
+   only reports when it ends creeps forward with the time it usually takes, so the bar keeps
+   moving, and nothing on it goes back. The page under it can't be scrolled or used; the pop-up
+   goes by itself when the cut is ready, and its *Back to the languages* leaves it running.
 3. **Review**: the cut on a timeline of the whole video, like an editing app's. Above it the
    original plays, and it darkens wherever the cut leaves the picture out, so an edge that cuts
    into a word, or a stretch of the other language left in, shows up while you listen. The
@@ -97,9 +111,14 @@ server, no account and no cost to the person using it or to whoever hosts the pa
    The full word review that came before (every doubtful word, with Whisper's other reading and a
    field to type the right one) is kept for when the words matter again: add `?review=words` to
    the address, and see [docs/word-review.md](docs/word-review.md).
-4. **Format**: 9:16, 4:5, 1:1, 3:4, 2:3, 4:3, 16:9, 21:9 or the original shape; fill (crop, with a
-   framing slider) or the whole picture over a blurred background.
-5. **Done**: the MP4 (H.264 + AAC, 1080p or 720p). The audio is cut with short fades so the joins
+4. **Done**: the MP4 (H.264 + AAC), in the shape it was recorded in: the whole picture, nothing
+   cropped or added (the video goes on to an editing app, where the shape can change). 1080p or
+   720p is the source's own size with its short side at most 1080 or 720 (a 1080×1920 video gives
+   1080×1920 or 720×1280; a smaller one is not made bigger), and the file is
+   `<name>_<LANGUAGE>.mp4`. The video is made by itself when the step opens, and made again
+   whenever what it was made from changes (the cut, the language, the size, the voice option): a
+   video that isn't the cut as it is now is never offered, so going back to fix an edge and coming
+   here again downloads the fixed one. The audio is cut with short fades so the joins
    don't click, lightly cleaned up (rumble filter, a gentle EQ and noise gate; can be turned off)
    and brought to -14 LUFS.
 
@@ -114,9 +133,10 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 | `js/analyze.js` | calibrates the language scores on the video itself, builds the cut and places its edges outwards so the kept language's words stay whole (`buildBlocks`, `bridge`, `placeEdges`) | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
-| `js/formats.js`, `js/compositor.js` | the output formats; framing (crop to fill, or the whole picture over a blurred copy) | page |
+| `js/formats.js`, `js/compositor.js` | the output size (the source's own shape) and the frame drawn at that size | page |
+| `js/progress.js` | the analysis pop-up over the review step: its stages, their progress, the page locked under it | page |
 | `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux, streamed into a file in the site's private storage where the browser allows it (else built in memory) | page |
-| `js/app.js`, `js/i18n.js`, `css/app.css` | the page, in PT, EN and ES | page |
+| `js/app.js`, `js/i18n.js`, `css/app.css` | the page, in PT, EN and ES; the steps, the bar at the bottom and the browser's history | page |
 
 `coi.js` and `sw.js` add the cross-origin isolation headers GitHub Pages cannot send, so the
 speech model can use several threads (about twice as fast). Safari refuses a module script from a

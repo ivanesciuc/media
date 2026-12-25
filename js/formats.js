@@ -1,4 +1,6 @@
-// The output formats the page offers, and the output size for each.
+// The usual shapes (to name the shape of the video, 9:16 and so on) and the output size: the page
+// keeps the shape the video was recorded in (`orig`); the others are kept for when a shape can be
+// picked again.
 
 export const FORMATS = [
   { id: '9x16', w: 9, h: 16, use: { pt: 'Reels · TikTok · Shorts', en: 'Reels · TikTok · Shorts', es: 'Reels · TikTok · Shorts' } },

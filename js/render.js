@@ -86,6 +86,12 @@ export async function tidyOutputs(keep) {
   } catch (e) { /* no private storage here */ }
 }
 
+/** Deletes one output file from the site's private storage: a video that is no longer the cut. */
+export async function dropOutput(name) {
+  if (!name) return;
+  try { await (await navigator.storage.getDirectory()).removeEntry(name); } catch (e) { /* gone already */ }
+}
+
 /**
  * Renders the cut. segs = [{s, e, frames, t0}] (source seconds, frame-aligned at fps);
  * frame = {mode, x, y, zoom}; m4a = mastered audio bytes | null. Returns {blob, name}: the video
@@ -95,7 +101,8 @@ export async function render({ src, segs, W, H, fps, frame, m4a, onProgress, sig
   const comp = new Compositor(W, H);
   const up = canvas(src.W, src.H);
   const uctx = up.getContext('2d', { alpha: false });
-  const bitrate = Math.max(2.5e6, 8e6 * (W * H) / (1080 * 1920) * (fps / 30));
+  // a whole number of bits per second: the encoder refuses anything else (720p gave 3555555.6)
+  const bitrate = Math.round(Math.max(2.5e6, 8e6 * (W * H) / (1080 * 1920) * (fps / 30)));
   const disk = await diskFile();
   const output = disk
     ? new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(disk.writable, { chunked: true, chunkSize: 2 ** 22 }) })
