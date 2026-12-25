@@ -71,15 +71,20 @@ closed or reloaded.
    **Nothing is asked.** The cut is placed as soon as the languages are known, and the review
    opens on it: Media decides every piece itself and leans towards keeping. A piece whose
    language stays unclear is kept, and so is a piece where both voices are heard at once (one
-   speaking over the other), since better a few words of the other language than a word of the
-   kept one lost. Then the kept language is transcribed, window by window, only to write its
-   words on the timeline: the transcript never moves the cut, and it waits while the MP4 is made.
+   speaking over the other, and neither voice clearly the nearer), since better a few words of the
+   other language than a word of the kept one lost. Then the kept language is transcribed, window
+   by window, only to write its words on the timeline: the transcript never moves the cut, it
+   waits while the MP4 is made, and it doesn't keep the screen on. Whisper can go round in a loop
+   on a window (the same two words over and over to the window's end, seen on a phone): such a
+   window is heard once more with a repetition penalty, and what still loops is cut off.
 
    **Edges.** An edge only ever moves outwards from the pieces that stay, so no word of the kept
    language is cut short:
    - at a hand-off (the other voice starting with less than 0.1 s between them, where one can
-     start before the other ends), as far as the kept voice is still heard. The voice's reach across each hand-off is traced with prints of
-     0.4 s every 0.1 s, from the hand-off outwards, while that voice beats the other; it reaches
+     start before the other ends), as far as the kept voice is still heard. The voice's reach
+     across each hand-off is traced with prints of 0.4 s every 0.1 s, from the hand-off outwards,
+     while that voice beats the other (about 3 prints a hand-off; 15 minutes of sermon have about
+     300 hand-offs); it reaches
      on under the other voice where they overlap, and covers a change of voice placed a little
      late. A hand-off into the kept language starts 0.05 s earlier still (a soft first consonant);
    - after the last word of a stretch, past its tail (the sound falling into the quiet) up to just
@@ -185,12 +190,18 @@ tablets the page:
 - keeps the screen on while it works (the page must stay open and in front).
 
 Tested in Playwright's WebKit with an iPhone profile and its memory capped at 2 GB: a 55-second
-video and a 15-minute video went through to the finished MP4 under the cap. With the speech worker
-made to crash at each stage (five crashes in one run) the 55-second video gave the same questions
-and the same MP4, byte for byte, as without them. The review step's tools (split, keep / cut a
-part, a tap on a language, answers and their undo) are tested in Chromium and WebKit, and a video
-made after editing is as long as the edited cut. Playback is tested in Chromium with Safari's
-hanging seek imitated (WebKit on Linux cannot play these videos).
+and a 44-second video went through to the finished MP4 under the cap (the cut ready 20–30 s after
+the file is in, on a computer imitating the phone), and a 15-minute video in an earlier release.
+With the speech worker made to crash at each stage (five crashes in one run, one of them as the
+MP4 starts) the 55-second video gave the same cut and the same MP4, and the transcript still
+finished. A second video dropped in while the first is still being analysed gets the same cut as
+on its own. The whole flow (the pop-up's stages and percentage, the bar at the bottom, the
+browser's back and forward, an edit after the download making a new MP4 by itself, the size of
+the output) is tested in WebKit and Chromium in Portuguese, English and Spanish, and the review
+step's tools (split, keep / cut a part, a tap on a language and their undo) in both. The
+preview's sound is recorded and compared with the cut, sample for sample, in Chromium and WebKit
+(whole, paused and resumed, sought, the cut changed while it plays, very short stretches, and
+Safari's slow and hanging seeks imitated), as is the picture: no frame of a cut part is shown.
 
 **Browsers:** tested in Chrome on a computer (Edge and Brave use the same engine) and in WebKit,
 the engine of Safari, on an iPhone profile. Firefox 130+ has the features it needs (WebCodecs,

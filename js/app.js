@@ -1192,7 +1192,8 @@ async function make() {
     const { W, H } = outSize(S.res);
     if (!(await canEncode(W, H))) throw Object.assign(new Error('encode'), { code: 'encode' });
     // on a phone the speech model and then ffmpeg give their memory back before the video is encoded
-    if (PHONE) await park();
+    // (a worker that stops meanwhile has given its memory back all the same)
+    if (PHONE) await park().catch(e => { if (e?.code !== 'worker') throw e; });
     const m4a = await masterAudio(S.file, c.segs, { voice: S.voice, onProgress: p => making(p * 0.08) });
     if (PHONE) ffmpegFree();
     if (ac.signal.aborted) throw stopped();
