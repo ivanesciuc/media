@@ -16,7 +16,7 @@ import { FORMATS, outputSize } from './formats.js';
 import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff } from './analyze.js';
 import { V as VOICE, voiceLangs, wordVoice } from './voices.js';
 import { createEditor } from './editor.js';
-import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
+import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
 import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
 
 const $ = s => document.querySelector(s);
@@ -367,6 +367,7 @@ async function analyze() {
   status('audio', 0);
   const file = S.file;
   const a16 = await audio16k(file, s => status('audio', s / S.src.duration));
+  S.pcm = previewAudio(); // the preview's sound (editor.js)
   // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
   if (PHONE) ffmpegFree();
   S.duration = a16.length / 16000;
@@ -963,6 +964,7 @@ function editorApi() {
     keep: () => S.keep,
     words: () => S.words,
     db: () => S.db,
+    pcm: () => S.pcm, // the preview's sound: {rate, data}, 16-bit mono
     // Whisper's questions on the timeline; the word review's own (kind 'word') stay in the text
     doubts: () => S.doubts.filter(d => d.kind !== 'word').map(d => (d.kind === 'lang'
       ? { rec: d, s: S.pieces[d.piece].s, e: S.pieces[d.piece].e, open: S.langDec[d.piece] == null }

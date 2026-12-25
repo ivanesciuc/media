@@ -669,15 +669,17 @@ export function createEditor(api) {
 
   // ---------------------------------------------------------------- the preview of the cut
 
-  // ---------------------------------------------------------------- the preview of the cut
-
-  // Two video elements take turns. While one plays a stretch, the other waits, paused, at the start
-  // of the next one, so a join is a switch from one to the other (about a frame) instead of a seek,
-  // which decodes from the key frame before and stood the picture and the sound still for half a
-  // second at every join. The sound goes through Web Audio where that is safe, for the same 12 ms
-  // fades at each join as the video that is made, and the same voice equaliser (VOICE in ffmpeg.js,
-  // without its gate). On an iPhone only with the Audio Session API (iOS 16.4+), which lets Web Audio
-  // play with the ringer off; elsewhere the joins are switched with `muted`.
+  // The preview plays the kept stretches one after the other, joined as the video that is made joins
+  // them. Its sound leads: a 24 kHz copy of the audio (ffmpeg makes it with Whisper's, see app.js)
+  // played through Web Audio, each stretch starting on the very sample where the one before ends,
+  // with 5 ms fades so the joins don't click. Nothing is reached by seeking, so nothing is heard
+  // twice, stretched or late, whatever the phone. The picture follows the sound: two muted videos
+  // take turns, the one off screen waiting, paused, at the start of the next stretch, so a join is a
+  // switch (an iPhone takes up to half a second to seek). A picture that drifts is nudged back by its
+  // speed, or by a seek when it is far off, and it never plays on into a part that is cut.
+  // Where Web Audio can't be used (an iPhone before iOS 16.4, where it is silent with the ringer
+  // off, or no copy of the audio), one video plays with its own sound and seeks at each join: it may
+  // stop for a moment there, but plays nothing twice.
   const preview = (() => {
     const A0 = $('cutVideo'), btn = $('cutPlay'), bar = $('cutSeek');
     const B0 = A0.cloneNode();
@@ -687,17 +689,18 @@ export function createEditor(api) {
     A0.classList.add('on');
     const els = [A0, B0], clock = new Map(els.map(e => [e, frameClock(e)]));
     let act = A0, idle = B0; // the one on screen, and the one that waits at the next stretch
-    let P = [], total = 0, k = 0, T = 0, praf = 0, primed = false, on = false;
-    // The waiting video is sent a moment before its stretch (PRE, in the part that is cut, not heard
-    // nor seen) and started `lead` before the stretch on screen ends, so that it reaches its stretch
-    // as the other one ends its own. `lead` learns from each join how early or late that was.
-    const PRE = 0.1;
-    let ready = null; // {i, s, from}: the stretch `idle` waits for, and where it was sent
-    let sw = null; // a switch under way: {el, at, end}
-    let lead = PRE + 0.06;
+    // P: the stretches, with their place in the preview (t0); Q: the same for the picture, which
+    // plays through gaps of a frame or two instead of switching
+    let P = [], Q = [], total = 0, T = 0, k = 0, on = false, mode = null, praf = 0;
+    const JOIN = 0.07;
     const at = x => {
       for (let i = 0; i < P.length; i++) if (x < P[i].t0 + (P[i].e - P[i].s) - 1e-3) return { i, t: P[i].s + Math.max(0, x - P[i].t0) };
       return { i: Math.max(0, P.length - 1), t: P.at(-1)?.e ?? 0 };
+    };
+    /** Where source time x is in the preview, or the start of the next stretch after it. */
+    const outOf = x => {
+      const i = P.findIndex(g => g.e > x + 1e-3);
+      return i < 0 ? null : P[i].t0 + Math.max(0, x - P[i].s);
     };
     const labels = () => {
       $('cutTime').textContent = mmss(T);
@@ -708,215 +711,422 @@ export function createEditor(api) {
       btn.disabled = bar.disabled = !P.length;
     };
 
-    // the sound: a gain for each video, then the voice equaliser
+    // ---- the sound
+
     const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    let ac = null, chain = null;
-    const gains = new Map();
-    /** Starts Web Audio, from the tap on play (a browser lets it start only from a tap). */
-    function sound() {
-      if (ac === false) return;
+    const LOOK = 1, CH = 1, FADE = 0.005; // scheduled up to LOOK s ahead, in buffers of CH s
+    let ac = null, out = null, ses = null, began = 0;
+    /** Web Audio, started from the tap on play (a browser lets it start only from a tap). False where
+     *  it can't be used. */
+    function sound(pcm) {
+      if (ac === false || !pcm?.data?.length || pcm.data.length / pcm.rate < P.at(-1).e - 0.5) return false;
       try {
         if (!ac) {
           const AC = window.AudioContext || window.webkitAudioContext;
-          if (!AC || (IOS && !navigator.audioSession)) { ac = false; return; }
-          if (navigator.audioSession) navigator.audioSession.type = 'playback';
+          if (!AC || (IOS && !navigator.audioSession)) { ac = false; return false; }
+          // plays with the ringer switch off, as a video does
+          try { navigator.audioSession.type = 'playback'; } catch (e) { /* no Audio Session API */ }
           ac = new AC();
-          const f = (type, freq, q, g) => { const n = ac.createBiquadFilter(); n.type = type; n.frequency.value = freq; if (q != null) n.Q.value = q; if (g != null) n.gain.value = g; return n; };
-          const eq = [f('highpass', 90, -3.01), f('peaking', 250, 1.2, -3), f('peaking', 3200, 1.0, 3), f('highshelf', 8000, null, 1.5)];
-          eq.reduce((x, y) => (x.connect(y), y)).connect(ac.destination);
-          chain = eq[0];
-          window.__pvAudio = () => ({ ac, end: eq.at(-1) }); // for tests: what the preview sounds like
-          ac.addEventListener('statechange', route);
+          out = ac.createGain();
+          out.connect(ac.destination);
+          ac.addEventListener('statechange', () => {
+            if (!on || mode !== 'wa' || !ses || !ac) return;
+            if (ac.state === 'running') arm(ses);
+            else if (ses.armed) stop(); // taken away (a call, the lock screen, another app): the preview stops
+          });
+          window.__pvAudio = () => ({ ac, end: out, ses, P }); // for tests: what the preview sounds like
         }
-        if (ac.state !== 'running') ac.resume().then(route, () => {});
-        route();
-      } catch (e) { ac = false; }
+        if (ac.state !== 'running') ac.resume().catch(() => {});
+        // a sound of nothing, started in the tap itself: some iPhones only then let the audio out
+        const b = ac.createBufferSource();
+        b.buffer = ac.createBuffer(1, 1, ac.sampleRate);
+        b.connect(out);
+        b.start();
+        return true;
+      } catch (e) { ac = false; return false; }
     }
-    /** Each video goes through its gain, once the audio is running (not before: a video routed into
-     *  an audio graph that does not run is not heard at all). */
-    function route() {
-      if (!ac || ac.state !== 'running') return;
-      for (const el of els) {
-        if (gains.has(el)) continue;
-        try {
-          const g = ac.createGain();
-          g.gain.value = el._lv ?? 0;
-          ac.createMediaElementSource(el).connect(g).connect(chain);
-          gains.set(el, g);
-        } catch (e) { return; }
+    const frames = (g, R) => Math.max(1, Math.round((g.e - g.s) * R));
+    /** Frames [f0, f1) of stretch g (M frames at the context's rate R), from the 24 kHz copy, with the
+     *  fades at its two ends. The copy is read between its samples (Catmull-Rom) when R is another
+     *  rate: resampled here, each buffer starts on a frame of its own and the next one carries on. */
+    function chunk(pcm, g, M, f0, f1, R) {
+      const buf = ac.createBuffer(1, f1 - f0, R), x = buf.getChannelData(0), D = pcm.data, L = D.length - 1;
+      const a = g.s * pcm.rate, step = ((g.e - g.s) * pcm.rate) / M, F = Math.max(1, Math.min(Math.round(FADE * R), M >> 2));
+      const y = i => (i >= 0 && i <= L ? D[i] : 0);
+      for (let f = f0; f < f1; f++) {
+        const p = a + f * step, i = Math.floor(p), u = p - i;
+        const y0 = y(i - 1), y1 = y(i), y2 = y(i + 1), y3 = y(i + 2);
+        let s = y1 + 0.5 * u * (y2 - y0 + u * (2 * y0 - 5 * y1 + 4 * y2 - y3 + u * (3 * (y1 - y2) + y3 - y0)));
+        if (f < F) s *= (f + 0.5) / F;
+        if (f >= M - F) s *= (M - f - 0.5) / F;
+        x[f - f0] = s / 32768;
       }
+      return buf;
     }
-    /** Heard (1) or not (0): a 12 ms fade through Web Audio, else `muted`. */
-    function level(el, x, d = 0.012) {
-      if (el._lv === x) return;
-      el._lv = x;
-      const g = gains.get(el);
-      if (g && ac.state === 'running') {
+    /** The sound from preview time t: a new run, on its own gain (faded in, and out when it ends). */
+    function begin(t) {
+      quiet();
+      const p = at(t);
+      ses = { g: ac.createGain(), items: [], src: p.t, out: t, j: p.i, pcm: api.pcm(), cur: null, end: null, armed: false, t: performance.now() };
+      ses.g.gain.value = 0;
+      ses.g.connect(out);
+      // the bar dragged while it plays: the sound starts again once the drag rests
+      const s = ses, now = performance.now();
+      if (now - began < 150) setTimeout(() => arm(s), 120); else arm(s);
+      began = now;
+    }
+    /** Once the audio runs: the first buffers, a moment from now. */
+    function arm(s) {
+      if (s !== ses || s.armed) return;
+      if (ac.state !== 'running') { ac.resume().then(() => arm(s), () => {}); return; }
+      s.armed = true;
+      const R = ac.sampleRate, g = P[s.j], f0 = Math.ceil((ac.currentTime + 0.04) * R);
+      s.g.gain.setValueAtTime(0, f0 / R);
+      s.g.gain.linearRampToValueAtTime(1, f0 / R + FADE);
+      s.cur = { j: s.j, f: Math.min(frames(g, R) - 1, Math.round(((s.src - g.s) / (g.e - g.s)) * frames(g, R))), at: f0 };
+      fill();
+    }
+    /** Schedules what plays in the next LOOK seconds (on each animation frame), back to back, each
+     *  buffer on the frame where the one before ends. */
+    function fill() {
+      const s = ses;
+      if (!s?.cur || !ac) return;
+      const R = ac.sampleRate, now = ac.currentTime * R, until = now + LOOK * R;
+      // late (the page was held up for a second): what follows starts a little later, never on top
+      if (s.cur.at < now + 0.01 * R) s.cur.at = Math.ceil(now + 0.02 * R);
+      while (s.cur && s.cur.at < until) {
+        const { j, f, at: a0 } = s.cur, g = P[j], M = frames(g, R);
+        let f1 = Math.min(M, f + CH * R);
+        if (M - f1 < 0.4 * R) f1 = M; // no small leftover buffer
+        const n = ac.createBufferSource();
+        n.buffer = chunk(s.pcm, g, M, f, f1, R);
+        n.connect(s.g);
+        n.start(a0 / R);
+        n.onended = () => n.disconnect();
+        const d = g.e - g.s, a = g.s + (f / M) * d, b = g.s + (f1 / M) * d;
+        const it = { n, j, a, b, at: a0, end: a0 + f1 - f, out: g.t0 + (a - g.s), fo: f1 === M };
+        s.items.push(it);
+        window.__pvLog?.push({ at: it.at / R, end: it.end / R, a, b, s: g.s, e: g.e, R });
+        s.cur = f1 < M ? { j, f: f1, at: it.end } : j + 1 < P.length ? { j: j + 1, f: 0, at: it.end } : null;
+        if (!s.cur) s.end = it.end;
+      }
+      // what was heard a while ago is let go
+      while (s.items.length > 1 && s.items[0].end < now - 2 * R) s.items.shift();
+    }
+    /** The context's time of what is heard now (what is computed now comes out a little later). */
+    function heard() {
+      const ts = ac.getOutputTimestamp?.(), now = performance.now();
+      if (ts && ts.performanceTime > 0 && ts.contextTime > 0) return Math.min(ac.currentTime, ts.contextTime + Math.max(0, now - ts.performanceTime) / 1000);
+      return ac.currentTime - (ac.outputLatency || ac.baseLatency || 0);
+    }
+    /** What is heard now: its source time and preview time; `wait` before it starts, `done` after. */
+    function where() {
+      const s = ses, I = s.items, h = heard() * ac.sampleRate;
+      if (!I.length || h < I[0].at) return { wait: true, src: s.src, out: s.out };
+      if (!s.cur && h >= s.end) return { done: true };
+      let i = I.length - 1;
+      while (i > 0 && I[i].at > h) i--;
+      const it = I[i], src = it.a + Math.min(1, (h - it.at) / (it.end - it.at)) * (it.b - it.a);
+      return { src, out: it.out + (src - it.a) };
+    }
+    /** Ends the run of sound: a fade of a few ms, then its buffers are let go. */
+    function quiet() {
+      const s = ses;
+      ses = null;
+      if (!s) return;
+      try {
         const n = ac.currentTime;
-        g.gain.cancelScheduledValues(n);
-        g.gain.setValueAtTime(g.gain.value, n);
-        g.gain.linearRampToValueAtTime(x, n + d);
-        if (el.muted && el._to == null) el.muted = false; // (playFrom keeps it muted until it is in place)
-      } else el.muted = x === 0;
+        s.g.gain.cancelScheduledValues(n);
+        s.g.gain.setTargetAtTime(0, n, 0.003);
+        for (const it of s.items) try { it.n.stop(n + 0.03); } catch (e) { /* ended */ }
+      } catch (e) { /* the context is closed */ }
+      window.__pvLog?.push({ quiet: ac?.currentTime });
+      setTimeout(() => { try { s.g.disconnect(); } catch (e) { /* gone */ } }, 150);
+    }
+    /** The cut changed while the sound plays: what is playing now goes on if the new cut keeps it,
+     *  and what follows is scheduled again; else the sound starts again from the same moment. */
+    function moved() {
+      const s = ses;
+      window.__pvLog?.push({ moved: ac.currentTime, P: P.map(g => ({ s: g.s, e: g.e })) });
+      if (!s?.armed) { if (s) begin(outOf(s.src) ?? 0); return; }
+      const R = ac.sampleRate, soon = (ac.currentTime + 0.03) * R;
+      const keep = s.items.filter(it => it.at < soon);
+      for (const it of s.items) if (it.at >= soon) try { it.n.stop(); } catch (e) { /* ended */ }
+      s.items = keep;
+      const last = keep.at(-1), p = where();
+      const j = last ? P.findIndex(g => g.s <= last.a + 1e-3 && last.b <= g.e + 1e-3) : -1;
+      if (p.done || j < 0 || (last.fo && Math.abs(P[j].e - last.b) > 2e-3)) {
+        const x = outOf(p.done ? Infinity : p.src);
+        if (x == null) stop(total); else begin(x);
+        return;
+      }
+      for (const it of keep) { const g = P.find(x => x.s <= it.a + 1e-3 && it.b <= x.e + 1e-3); if (g) it.out = g.t0 + (it.a - g.s); }
+      const g = P[j], M = frames(g, R);
+      s.cur = Math.abs(g.e - last.b) <= 2e-3 ? (j + 1 < P.length ? { j: j + 1, f: 0, at: last.end } : null)
+        : { j, f: Math.round(((last.b - g.s) / (g.e - g.s)) * M), at: last.end };
+      s.end = s.cur ? null : last.end;
+      fill();
     }
 
-    // the first frame of the cut, once the video has frames (a seek before that can get stuck)
-    const prime = () => { if (!primed && P.length && !on && act.readyState >= 2) { primed = true; if (P[0].s > 0.05) moveTo(act, P[0].s); } };
-    /** A video that has never played has no frame on an iPhone, and cannot be sent anywhere: a
-     *  silent play and pause gives it one. From the tap on play. */
+    // ---- the picture
+
+    // how long a waiting video takes to move once told to play, and a playing one to land after a
+    // seek: each is sent that much ahead. And how long a paused one takes to get somewhere (prepLag):
+    // the waiting video is sent where the sound will be by the time it is there. Each learns.
+    let startLag = 0.04, seekLag = 0.12, prepLag = 0.15;
+    const qAt = x => { for (let i = 0; i < Q.length; i++) if (x < Q[i].e - 1e-3) return i; return Q.length - 1; };
+    const ready = el => el.readyState >= 2 && !el.seeking && !el._warm;
+    /** Sends a video to t, inside picture stretch i. */
+    function place(el, i, t) {
+      const g = Q[i];
+      el._k = g.s;
+      el._at = clamp(t, g.s, Math.max(g.s, g.e - 0.04));
+      el._sent = performance.now();
+      el._rd = false;
+      moveTo(el, el._at);
+    }
+    const speed = (el, r) => { if (Math.abs(el.playbackRate - r) > 0.005) el.playbackRate = r; };
+    // A picture a little off is nudged back by its speed, at most once every 400 ms. Some browsers
+    // stop the picture for a moment at each change of speed (a rate change made into a seek): once
+    // that is seen twice, drift is left to the seeks.
+    let nudge = true, stalls = 0;
+    function nudgeTo(el, r, now) {
+      if (el._rate) {
+        const w = el._rate;
+        if (now - w.at > 150) {
+          el._rate = null;
+          if (!el.paused && el.currentTime - w.t < 0.04 && ++stalls >= 2) { nudge = false; window.__pvLog?.push({ nudge: false }); }
+        }
+      }
+      if (!nudge) r = 1;
+      if (Math.abs(el.playbackRate - r) <= 0.005 || now - (el._rateAt ?? -1e9) < 400) return;
+      el.playbackRate = r;
+      el._rateAt = now;
+      el._rate = { at: now, t: el.currentTime };
+    }
+    /** Has it moved since it was told to (its frames, where the browser says)? */
+    function moving(el) {
+      const c = clock.get(el), g = el._go;
+      if (el.paused || el.seeking) return false;
+      return c.t != null ? c.at > g.t && c.t > g.from + 0.004 : el.currentTime > g.from + 0.03;
+    }
+    /** A video that has never played has no frame on an iPhone, and a seek before that can stay
+     *  pending: a silent play and pause gives it one. From the tap on play. */
     function warm(el) {
       if (el.readyState >= 2 || el._warm) return;
       el._warm = true;
       el.muted = true;
-      el.play().then(() => { if (el !== act || !on) el.pause(); el.muted = el._lv === 0 && !gains.has(el); }, () => { el._warm = false; });
+      const done = () => { el._warm = false; if (!el.paused && !on) el.pause(); still(); };
+      el.play().then(() => { el._warm = false; el.pause(); still(); }, done);
+      setTimeout(done, 3000);
     }
-    /** Sends the waiting video to the start of the next stretch. */
-    function prep() {
-      const i = k + 1;
-      if (sw || i >= P.length) return;
-      if (ready && ready.i === i && Math.abs(ready.s - P[i].s) < 0.01) return;
-      if (idle.readyState < 2 || !idle.paused) return; // again on a later frame
-      const from = Math.max(0, P[i].s - PRE);
-      moveTo(idle, from);
-      ready = { i, s: P[i].s, from };
-    }
-    const waiting = () => ready && ready.i === k + 1 && !idle.seeking && idle.readyState >= 3 && Math.abs(idle.currentTime - ready.from) < 0.15;
-    /** The waiting video has reached its stretch: it takes over. */
-    function swap(el) {
-      if (!sw || sw.el !== el) return;
-      // early (the stretch on screen had some left) or late (it had ended): next time, start later or sooner
-      const g = P[k], tA = playPos(act, clock.get(act));
-      const off = sw.end != null ? (performance.now() - sw.end) / 1000 : -Math.max(0, g.e - tA);
-      lead = clamp(lead + off * 0.6, PRE, PRE + 0.5);
+    /** The waiting video takes over, and plays if the sound does. */
+    function swap(p) {
       const old = act;
-      act = el; idle = old; k++; sw = null; ready = null;
+      act = idle; idle = old;
       act.classList.add('on'); old.classList.remove('on');
-      level(act, 1);
-      level(old, 0);
-      old.pause();
+      old.pause(); speed(old, 1); old._go = null; old._k = null; old._rate = null;
+      if (!p.wait) go(act, 'start');
     }
-    const arrived = (el, t) => sw && sw.el === el && !el.paused && t >= ready.s - 0.012;
+    function go(el, kind) {
+      el.play().catch(() => {});
+      el._go = { kind, t: performance.now(), from: el._at ?? el.currentTime };
+    }
+    /** Where the waiting video should wait, from stretch i: the next stretch, where the sound will
+     *  be by the time it can be there (a stretch too short to reach is left out, the picture holds
+     *  through it). */
+    function next(i, p) {
+      for (let j = i + 1; j < Q.length; j++) {
+        const n = Q[j], x = Math.max(n.t0 + startLag, p.out + 1.2 * prepLag + startLag);
+        if (x < n.t0 + (n.e - n.s) - 0.1 || j === Q.length - 1) return { j, t: n.s + (x - n.t0) };
+      }
+      return null;
+    }
+    /** The picture, for what is heard now (p from where()). */
+    function picture(p) {
+      if (!Q.length) return;
+      const now = performance.now(), i = qAt(p.src), g = Q[i], nx = next(i, p);
+      if (idle._k != null && !idle._rd && ready(idle)) { idle._rd = true; prepLag = clamp(prepLag + 0.5 * ((now - idle._sent) / 1000 - prepLag), 0.03, 1.5); }
+      // the waiting video is useful if it waits between here and there, ahead of the sound
+      const ki = idle._k == null ? -1 : Q.findIndex(x => x.s === idle._k);
+      const useful = ki >= i && ki <= (nx ? nx.j : i) && idle._at > p.src - 0.05;
+      let t = playPos(act, clock.get(act));
+      if (act._k !== g.s) {
+        if (ki === i && ready(idle) && idle.paused && p.src >= idle._at - startLag - 0.01) { swap(p); t = playPos(act, clock.get(act)); }
+        // the cut changed around the video on screen, and it is in the right place still
+        else if (!p.wait && act._k != null && !act.paused && Math.abs(p.src - t) < 0.3 && t >= g.s - 0.02 && t < g.e) act._k = g.s;
+        // the other video is there or on its way: this one waits, at the end of its own stretch
+        else if (!p.wait && useful && (ready(idle) || now - idle._sent < 800)) { /* wait */ }
+        else if (ready(act)) { place(act, i, p.src + (p.wait ? startLag : seekLag)); if (!p.wait && !act.paused) act._go = { kind: 'seek', t: now, from: act._at }; t = act._at; }
+      }
+      if (act._k === g.s && ready(act)) {
+        if (p.wait) {
+          // the sound starts in a moment: the picture waits at its first frame
+          if (!act.paused) act.pause();
+          if (Math.abs(act.currentTime - (p.src + startLag)) > 0.1) place(act, i, p.src + startLag);
+        } else {
+          if (act._go && moving(act)) {
+            // how late it was: next time it is sent that much further
+            const d = p.src - t;
+            if (act._go.kind === 'start') startLag = clamp(startLag + 0.7 * d, 0, 0.35);
+            else seekLag = clamp(seekLag + 0.7 * d, 0, 0.6);
+            act._go = null;
+          } else if (act._go && now - act._go.t > 1500) act._go = null;
+          const d = p.src - t;
+          if (t >= g.e - 0.02) { if (!act.paused) act.pause(); } // at its end before the sound: waits there
+          else if (Math.abs(d) > (nudge ? 0.3 : 0.15) && !act._go && now - act._sent > 300) {
+            place(act, i, p.src + seekLag);
+            if (act.paused) go(act, 'seek'); else act._go = { kind: 'seek', t: now, from: act._at };
+          } else {
+            if (act.paused) go(act, 'start');
+            // a little off: a little faster or slower until it is back
+            if (!act._go) nudgeTo(act, Math.abs(d) < 0.012 ? 1 : Math.abs(d) > 0.035 ? 1 + Math.round(clamp(2 * d, -0.25, 0.25) * 40) / 40 : act.playbackRate, now);
+          }
+        }
+      } else if (act._k != null && !p.wait) {
+        // waiting for the other video: on to the end of its own stretch at most
+        const ga = Q.find(x => x.s === act._k);
+        if ((!ga || t >= ga.e - 0.02) && !act.paused) act.pause();
+      }
+      // the next stretch, ready in the other video
+      if (nx && !(useful && !(ki === i && act._k === g.s)) && ready(idle) && idle.paused) place(idle, nx.j, nx.t);
+    }
+    /** Not playing: the frame at the preview's time. */
+    function still() {
+      if (on || !Q.length || !ready(act)) return;
+      const x = at(T).t, i = qAt(x);
+      if (act._k !== Q[i].s || Math.abs(act.currentTime - x) > 0.05) place(act, i, x);
+    }
+
+    // ---- without Web Audio: one video with its sound, a seek at each join
+
+    function elTick() {
+      if (act._to != null) return true; // started, not moved into its stretch yet (muted until then)
+      if (act.seeking && performance.now() - (act._seekAt ?? -1e9) < 1500) { act.muted = true; return true; }
+      if (act.paused) return true;
+      const t = playPos(act, clock.get(act));
+      let g = P[k];
+      if (!g || t >= g.e + 0.3 || t < g.s - 0.3) {
+        // out of its stretch (a seek from the bar, a change to the cut): on to the one it is in, or the next
+        const j = P.findIndex(x => x.e - 0.03 > t);
+        if (j < 0) { stop(total); return false; }
+        k = j; g = P[j];
+        if (t < g.s - 0.05) { act.muted = true; moveTo(act, g.s); T = g.t0; return true; }
+      }
+      if (t >= g.e - 0.012) {
+        if (k + 1 >= P.length) { stop(total); return false; }
+        k++; g = P[k];
+        act.muted = true; moveTo(act, g.s); T = g.t0;
+        return true;
+      }
+      act.muted = t < g.s - 0.02; // heard only inside what stays
+      T = g.t0 + clamp(t - g.s, 0, g.e - g.s);
+      return true;
+    }
+
+    // ---- both
+
+    function tick() {
+      praf = 0;
+      if (!on) return;
+      if (mode === 'wa') {
+        if (!ses) { stop(); return; }
+        // an audio that does not start: Web Audio is given up, the next play uses the video's sound
+        if (!ses.armed && performance.now() - ses.t > 2500) { try { ac.close(); } catch (e) { /* closed */ } ac = false; stop(); return; }
+        fill();
+        const p = where();
+        if (p.done) { stop(total); return; }
+        T = p.out;
+        picture(p);
+      } else if (!elTick()) return;
+      labels();
+      praf = requestAnimationFrame(tick);
+    }
+    const follow = () => { if (on && !praf) praf = requestAnimationFrame(tick); };
     function set(S) {
-      // stretches less than a few frames apart play as one
+      const old = P;
       P = [];
-      for (const g of S) { const last = P.at(-1); if (last && g.s - last.e < 0.08) last.e = g.e; else P.push({ s: g.s, e: g.e }); }
+      // stretches that touch play as one
+      for (const g of [...S].sort((a, b) => a.s - b.s)) {
+        const l = P.at(-1);
+        if (l && g.s - l.e < 0.002) l.e = Math.max(l.e, g.e); else if (g.e - g.s > 0.002) P.push({ s: g.s, e: g.e });
+      }
       let acc = 0;
       for (const g of P) { g.t0 = acc; acc += g.e - g.s; }
       total = acc;
-      // the next stretch may have changed: the waiting video is sent again
-      if (sw) { sw.el.pause(); level(sw.el, 0, 0); sw = null; }
-      ready = null;
-      if (on) {
-        // carry on from the same moment, or from the next stretch if it was just cut
-        const t = playPos(act, clock.get(act)), i = P.findIndex(g => g.e > t + 0.01);
-        if (i < 0) stop(total); else { k = i; if (t < P[i].s) moveTo(act, P[i].s); }
-      } else { T = Math.min(T, total); prime(); }
+      Q = [];
+      for (const g of P) { const l = Q.at(-1); if (l && g.s - l.e < JOIN) l.e = g.e; else Q.push({ s: g.s, e: g.e, t0: g.t0 }); }
       $('outPrev').classList.toggle('empty', !P.length);
+      const same = P.length === old.length && P.every((g, i) => Math.abs(g.s - old[i].s) < 1e-4 && Math.abs(g.e - old[i].e) < 1e-4);
+      if (!same) {
+        if (!P.length) stop(0);
+        else if (on && mode === 'wa') moved();
+        else if (on) k = Math.max(0, P.findIndex(g => g.e > playPos(act, clock.get(act)) + 0.01));
+        else { T = Math.min(T, total); still(); }
+      }
       labels();
     }
     function stop(t) {
       on = false;
-      if (sw) sw = null;
-      for (const el of els) { el.pause(); level(el, el === act ? 1 : 0, 0); }
+      quiet();
+      for (const el of els) { el.pause(); speed(el, 1); el._go = null; el._rate = null; }
       if (t != null) T = t;
+      // at the end, the waiting video goes to the start: playing again is a switch, not a seek
+      if (t === total && Q.length && mode === 'wa' && ready(idle)) place(idle, 0, Q[0].s + startLag);
+      // the audio hardware is let go (an iPhone lets other apps play again)
+      if (ac && ac.state === 'running') setTimeout(() => { if (!on && ac && ac.state === 'running') ac.suspend().catch(() => {}); }, 500);
       labels();
-    }
-    function ptick() {
-      praf = 0;
-      if (!on || act.error) return;
-      const next = () => { labels(); praf = requestAnimationFrame(ptick); };
-      // a switch under way: the waiting video has been started, and takes over at its first frame
-      if (sw) {
-        if (arrived(idle, idle.currentTime)) swap(idle);
-        else if (performance.now() - sw.at > 900 + PRE * 1000) { idle.pause(); level(idle, 0, 0); sw = null; ready = null; } // it did not start: a jump instead
-        if (sw) {
-          // the stretch on screen ends before the other video is there: nothing past it is heard, and
-          // its last frame stays
-          const g = P[k], t = playPos(act, clock.get(act));
-          if (g && t > g.e - 0.006) { level(act, 0); sw.end ??= performance.now(); }
-          if (g && t > g.e + 0.02 && !act.paused) act.pause();
-          return next();
-        }
-      }
-      // a jump that is still landing: the time stays where it was sent, and nothing is heard
-      if (act.seeking && performance.now() - (act._seekAt ?? -1e9) < 1000) { level(act, 0); return next(); }
-      // started, not moved into its stretch yet (muted by playFrom until it is)
-      if (act._to != null) return next();
-      if (act.paused) return next();
-      const t = playPos(act, clock.get(act));
-      let g = P[k];
-      if (!g || t >= g.e + 0.25 || t < g.s - 0.3) {
-        // out of its stretch (a seek from the bar, a change to the cut): on to the stretch it is in,
-        // else over the cut to the next one
-        const j = P.findIndex(x => x.e - 0.03 > t);
-        if (j < 0) { stop(total); return; }
-        k = j; g = P[j]; ready = null;
-        if (t < g.s - 0.05) { moveTo(act, g.s); T = g.t0; level(act, 0); return next(); }
-      }
-      T = g.t0 + clamp(t - g.s, 0, g.e - g.s);
-      const nx = P[k + 1];
-      if (t >= g.e - lead) {
-        if (!nx) { if (t >= g.e - 0.02) { level(act, 0); stop(total); return; } }
-        else if (waiting()) {
-          // the next stretch is ready in the other video: start it, it takes over at its first frame
-          sw = { at: performance.now(), el: idle, end: null };
-          level(idle, 0, 0);
-          idle.play().catch(() => { sw = null; ready = null; });
-          return next();
-        } else if (t >= g.e - 0.02) {
-          // not ready: this video jumps over the cut itself (the old way)
-          k++; g = nx; ready = null;
-          moveTo(act, g.s); T = g.t0; level(act, 0);
-          return next();
-        }
-      }
-      // only what stays is heard: fades out at the end of the stretch, in once a jump has landed
-      level(act, t >= g.s - 0.08 && t <= g.e - 0.006 ? 1 : 0);
-      prep();
-      next();
     }
     btn.addEventListener('click', () => {
       if (!P.length) return;
       if (on) { stop(); return; }
       if (T >= total - 0.05) T = 0;
-      const p = at(T);
-      k = p.i; sw = null; ready = null;
-      sound();
+      v.pause();
+      mode = sound(api.pcm?.()) ? 'wa' : 'el';
       on = true;
-      level(act, 1, 0);
-      level(idle, 0, 0);
-      warm(idle);
-      // muted until it is in the stretch, so no cut moment is heard first
-      playFrom(act, p.t, true);
+      if (mode === 'wa') {
+        for (const el of els) { el.muted = true; warm(el); }
+        begin(T);
+      } else {
+        const p = at(T);
+        k = p.i;
+        idle.pause();
+        // muted until it is in the stretch, so no cut moment is heard first
+        act.muted = false;
+        playFrom(act, p.t, true);
+      }
       labels();
-      pfollow();
+      follow();
     });
     bar.addEventListener('input', () => {
       if (!P.length) return;
       T = (bar.value / 1000) * total;
-      const p = at(T);
-      k = p.i;
-      if (sw) { sw.el.pause(); sw = null; }
-      ready = null;
-      if (act.readyState >= 2) moveTo(act, p.t);
+      if (on && mode === 'wa') begin(T);
+      else if (on) { const p = at(T); k = p.i; act.muted = true; moveTo(act, p.t); }
+      else { warm(act); still(); }
       labels();
     });
-    const pfollow = () => { if (on && !praf) praf = requestAnimationFrame(ptick); };
     for (const el of els) {
-      clock.get(el).on = mt => { if (arrived(el, mt)) swap(el); };
-      el.addEventListener('play', () => { if (el === act) v.pause(); pfollow(); });
-      el.addEventListener('playing', pfollow);
-      el.addEventListener('timeupdate', pfollow);
+      el.addEventListener('playing', follow);
       // paused from outside (another app's sound, the lock screen): the preview stops
-      el.addEventListener('pause', () => { if (el === act && on && !sw && el._to == null) stop(); });
-      el.addEventListener('loadeddata', prime);
+      el.addEventListener('pause', () => { if (mode === 'el' && el === act && on && el._to == null && !el._warm) stop(); });
+      el.addEventListener('loadeddata', still);
+      // the bar moved on while it was seeking: on to where the bar is now
+      el.addEventListener('seeked', () => { if (el === act) still(); });
     }
+    // a tab put away stops the preview (its timers slow down, and the sound would break up)
+    document.addEventListener('visibilitychange', () => { if (document.hidden && on) stop(); });
     const each = f => { for (const el of els) f(el); };
     return {
       set, pause: () => { if (on) stop(); },
-      load: url => { each(el => { el.src = firstFrame(url); el._warm = false; el._lv = undefined; }); primed = false; T = 0; P = []; total = 0; ready = null; sw = null; on = false; labels(); },
-      // gives back the decoders, keeping the place: back() picks up where it was
-      free: () => { stop(); each(el => { el.removeAttribute('src'); el.load(); el._warm = false; }); primed = false; T = 0; k = 0; ready = null; labels(); },
+      load: url => { stop(); each(el => { el.src = firstFrame(url); el._warm = false; el._k = null; }); T = 0; P = []; Q = []; total = 0; labels(); },
+      // gives back the decoders and the audio, keeping the place: back() picks up where it was
+      free: () => {
+        stop();
+        each(el => { el.removeAttribute('src'); el.load(); el._warm = false; el._k = null; });
+        if (ac) { ac.close().catch(() => {}); ac = null; out = null; }
+        labels();
+      },
       back: url => { each(el => { if (!el.getAttribute('src')) el.src = firstFrame(url); }); },
     };
   })();
