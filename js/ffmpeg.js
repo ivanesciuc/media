@@ -1,5 +1,6 @@
 // ffmpeg.wasm: reads the user's file in place (WORKERFS, no copy), pulls the 16 kHz audio for
-// Whisper, and masters the cut audio (voice cleanup, -14 LUFS, AAC) for the final file.
+// Whisper (and a 24 kHz copy for the preview's sound), and masters the cut audio (voice cleanup,
+// -14 LUFS, AAC) for the final file.
 import { FFmpeg } from '../vendor/ffmpeg/index.js';
 
 const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/';
@@ -71,13 +72,27 @@ export async function mount(file) {
   return mounted.path;
 }
 
-/** Mono 16 kHz float audio of the whole file (what Whisper listens to). */
+let pcm24 = null;
+/** Mono 16 kHz float audio of the whole file (what Whisper listens to). The same run makes a mono
+ *  24 kHz 16-bit copy for the preview's sound (2.9 MB a minute), which previewAudio() hands over. */
 export async function audio16k(file, onTime) {
   const path = await mount(file);
-  await run(['-hide_banner', '-i', path, '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 'f32le', '/a16.raw'], onTime);
+  pcm24 = null;
+  await run(['-hide_banner', '-i', path, '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 'f32le', '/a16.raw',
+    '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '24000', '-f', 's16le', '/a24.raw'], onTime);
+  const p = await ff.readFile('/a24.raw');
+  await ff.deleteFile('/a24.raw');
+  pcm24 = { rate: 24000, data: p.byteOffset % 2 ? new Int16Array(p.slice().buffer) : new Int16Array(p.buffer, p.byteOffset, p.byteLength >> 1) };
   const data = await ff.readFile('/a16.raw');
   await ff.deleteFile('/a16.raw');
   return new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4);
+}
+
+/** The preview's copy of the audio from the last audio16k(), {rate, data: Int16Array}, once. */
+export function previewAudio() {
+  const p = pcm24;
+  pcm24 = null;
+  return p;
 }
 
 export const VOICE = 'highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-3,equalizer=f=3200:t=q:w=1.0:g=3,'

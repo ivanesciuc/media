@@ -49,13 +49,18 @@ closed or reloaded.
 
    Below, the **preview of the final video** plays only the stretches that stay, one after the
    other, so you can scroll down, watch, go back up and adjust until it is right. The MP4 is
-   made from the same cut. The preview joins the stretches the way the MP4 does: two videos take
-   turns, the one off screen waiting at the next stretch, so a join is a switch rather than a seek
-   (a seek decodes from the key frame before, and stood the picture and the sound still for half
-   a second at every join). Where Web Audio can be used (computers, and iPhones with iOS 16.4 or
-   later), the sound gets the same 12 ms fades at each join and the same voice equaliser; only the
-   volume levelling is left for the MP4. Recorded, the preview's sound follows the MP4's within
-   10 ms over a dozen joins.
+   made from the same cut. The preview only joins the stretches, as the MP4 does, with nothing
+   added: its sound comes from a 24 kHz copy of the audio (made with Whisper's, 2.9 MB a minute)
+   played through Web Audio, each stretch scheduled to start on the sample where the one before
+   ends, with 5 ms fades so the joins don't click. So nothing is heard twice, stretched or late,
+   however slowly the phone seeks (the earlier preview, which played the video's own sound, did
+   all three on an iPhone). The picture follows the sound: two muted videos take turns, the one off
+   screen waiting at the next stretch, so a join is a switch rather than a seek; a picture that
+   drifts is nudged back by its speed, and it never runs on into a part that is cut. Recorded, the
+   preview's sound is the kept stretches sample for sample, with no gap at the joins. On an iPhone
+   older than iOS 16.4 (Web Audio there is silent with the ringer off) one video plays with its own
+   sound and seeks at each join: it can pause for a moment there, but repeats nothing. The volume
+   levelling and the voice cleanup are left for the MP4.
 
    Both players read where the video is from the frames it shows (`requestVideoFrameCallback`)
    and only seek once a video has a frame. Safari on iPhone, asked to seek before that, can leave

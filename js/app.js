@@ -20,7 +20,7 @@ import { FORMATS, outputSize } from './formats.js';
 import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, timeline, weakGroups } from './analyze.js';
 import { voiceLangs } from './voices.js';
 import { createEditor } from './editor.js';
-import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
+import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
 import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
 import { createProgress, STAGE_OF } from './progress.js';
 
@@ -460,6 +460,7 @@ async function onFile(file) {
   job?.ac.abort();
   clearTimeout(keepT);
   S.voP = null; S.vo = null; S.voices = null; S.voJob = null;
+  S.pcm = null;
   S.lidJob = null; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
   if (S.langs) S.spoken = S.langs.slice();
   S.langs = null; S.keep = null;
@@ -497,7 +498,9 @@ async function analyze() {
   if (S.file !== file) return;
   status('audio', 0);
   const a16 = await audio16k(file, s => status('audio', s / S.src.duration));
+  const pcm = previewAudio(); // the preview's sound (editor.js), made with Whisper's copy
   if (S.file !== file) return;
+  S.pcm = pcm;
   // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
   if (PHONE) ffmpegFree();
   S.duration = a16.length / 16000;
@@ -1022,6 +1025,7 @@ function editorApi() {
     keep: () => S.keep,
     words: () => S.words,
     db: () => S.db,
+    pcm: () => S.pcm, // the preview's sound: {rate, data}, 16-bit mono
     // nothing is asked on the timeline (the word review's doubts stay in its text)
     doubts: () => [],
     answer: () => {},
