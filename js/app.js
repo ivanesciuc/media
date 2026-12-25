@@ -422,13 +422,13 @@ async function findLangs() {
   if (v?.on) { S.cal.items = v.items; S.cal.time = v.time; }
   changed();
   if (S.step === 1) renderLangs();
-  if (S.keep && langs.includes(S.keep)) cutReady();
+  if (S.keep && langs.includes(S.keep)) placeCut();
   else status('waitLang');
 }
 
 /** The languages and the kept one are known: the cut is placed (blocksNow), and the review can
  *  start. The transcript of the kept language follows, for the words on the timeline. */
-function cutReady() {
+function placeCut() {
   status('edges', 0);
   // a piece whose language stays unclear is kept (better a few words of the other language than a
   // word of the kept one lost), and so is one where both voices speak at once, and a short other
@@ -531,13 +531,13 @@ function pickKeep(l) {
   S.keep = l;
   renderLangs();
   // before the languages are known the transcript waits for them (findLangs starts it)
-  if (changed) { resetText(); if (S.cal) cutReady(); }
+  if (changed) { resetText(); if (S.cal) placeCut(); }
   setTimeout(() => go(2), 250);
 }
 
 // ------------------------------------------------------------------------------- transcription
 
-/** Whether piece i stays: the user's switch on the timeline, else the automatic cut's (cutReady). */
+/** Whether piece i stays: the user's switch on the timeline, else the automatic cut's (placeCut). */
 const keptPiece = i => S.langDec[i] ?? !!S.autoKeep?.[i];
 const keepFlags = () => S.pieces.map((p, i) => keptPiece(i));
 
