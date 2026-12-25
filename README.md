@@ -58,8 +58,8 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 
    **Edges.** An edge only ever moves outwards from the pieces that stay, so no word of the kept
    language is cut short:
-   - at a hand-off (the other voice starting with less than 0.35 s between them), as far as the
-     kept voice is still heard. The voice's reach across each hand-off is traced with prints of
+   - at a hand-off (the other voice starting with less than 0.1 s between them, where one can
+     start before the other ends), as far as the kept voice is still heard. The voice's reach across each hand-off is traced with prints of
      0.4 s every 0.1 s, from the hand-off outwards, while that voice beats the other; it reaches
      on under the other voice where they overlap, and covers a change of voice placed a little
      late. A hand-off into the kept language starts 0.05 s earlier still (a soft first consonant);

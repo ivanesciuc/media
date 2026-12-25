@@ -169,12 +169,17 @@ export function placeEdges(blocks, pieces, opt = {}) {
       if (r != null) b.e = Math.max(b.e, Math.min(next.e, r));
       else if (next.join) b.e = Math.min(next.e, b.e + EDGE.LEAN);
     }
+    // also after the voices' reach: the kept voice's last word can fade on past where its print
+    // stops winning (on the test sermon this kept the end of three phrases whole)
     if (next && db?.length) b.e = Math.min(next.e, Math.max(b.e, nextOnset(db, b.e, EDGE.SNAP)));
   }
+  // blocks that touch, or have nothing left out between them (no piece that isn't kept), are joined
+  const kept = new Set(blocks.flatMap(b => b.pieces));
+  const left = (a, z) => pieces.some((p, i) => !kept.has(i) && Math.min(p.e, z) - Math.max(p.s, a) > 0.05);
   const out = [];
   for (const b of [...blocks].sort((x, y) => x.s - y.s)) {
     const l = out.at(-1);
-    if (l && b.s <= l.e + 0.02) { l.e = Math.max(l.e, b.e); l.pieces = [...l.pieces, ...b.pieces]; l.hardEnd = b.hardEnd; }
+    if (l && (b.s <= l.e + 0.02 || (b.s - l.e < 0.3 && !left(l.e, b.s)))) { l.e = Math.max(l.e, b.e); l.pieces = [...l.pieces, ...b.pieces]; l.hardEnd = b.hardEnd; }
     else out.push({ ...b });
   }
   return out;

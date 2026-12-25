@@ -161,10 +161,12 @@ async function park() {
 }
 /** A fresh worker for the next part of the work (phones only). The short pause gives iOS a moment
  *  to take back the memory of the worker before. */
-async function fresh() {
+async function fresh(still) {
   if (!PHONE) return;
   await park();
   await sleep(250);
+  // a job let go meanwhile (the video is being made) doesn't start a worker it won't use
+  if (still && !still()) return;
   await awake();
 }
 /** A job that stopped because its worker did (or couldn't get its memory, or a download failed) is
@@ -406,7 +408,7 @@ async function findLangs() {
       probs = [];
       for (let from = 0; from < n; from += step) {
         const r = await retrying('lid', async () => {
-          if (from) { await fresh(); if (S.lidJob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
+          if (from) { await fresh(() => S.lidJob === id); if (S.lidJob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
           return ask({ type: 'lid', id, device: DEVICE, size: SIZE, langs, from, to: from + step }, 'lid');
         }, () => S.lidJob === id);
         probs.push(...r.probs);
@@ -438,6 +440,7 @@ function placeCut() {
   changed();
   status('edges', 1);
   if (S.step === 2) liveMeta();
+  if (S.step === 4) renderSummary();
   transcribe();
 }
 
@@ -568,11 +571,12 @@ async function transcribe(resume = false) {
     // on phones one window per worker (a fresh one before the first, after the language step); how
     // sure Whisper was of each word is asked only by the word review
     const msg = { type: 'transcribe', id, device: DEVICE, size: SIZE, lang, thr: WEAK, skip: [], alts: WORDS, probs: WORDS, blocks: S.tblocks.map(b => ({ s: b.s, e: b.e })) };
-    let k0 = resume ? S.asrK : 0, base = resume ? S.asrBase : 0;
+    // (the word review goes on from the first window whose scores haven't come)
+    let k0 = !resume ? 0 : WORDS ? S.probsK : S.asrK, base = !resume ? 0 : S.winBase[k0] ?? S.asrBase;
     if (resume && S.asrN && k0 >= S.asrN) k0 = null;
     while (k0 != null) {
       const r = await retrying('transcribe', async n => {
-        if (PHONE) { await fresh(); if (S.tjob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
+        if (PHONE) { await fresh(() => S.tjob === id); if (S.tjob !== id) throw Object.assign(new Error('cancelled'), { code: 'cancelled' }); }
         // after a stop, from the first window whose scores haven't come (if its words have, they
         // stay as they are: see onWords)
         if (n > 1) { k0 = WORDS ? S.probsK : S.asrK; base = S.winBase[k0] ?? S.asrBase; if (S.asrN && k0 >= S.asrN) return { next: null }; }
@@ -582,6 +586,8 @@ async function transcribe(resume = false) {
     }
   } catch (e) {
     if (e?.code !== 'cancelled') console.warn('words left out:', e?.message || e);
+    // a transcript that failed is let go (the cut doesn't need it): the analysis is over
+    if (S.tjob === id) { S.tjob = null; status(null); stayAwake('analysis', false); }
     return;
   }
   if (S.tjob !== id) return;

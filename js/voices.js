@@ -31,7 +31,8 @@ export const V = {
   NAMEN: 3,      // ... from at least this many sure pieces
   BOTH: 0.3,     // a piece about this close to two voices of different languages, and to neither
                  // clearly more, has both at once (one over the other): it is kept, whichever is
-  HARD: 0.35,    // a hand-off: two pieces of different voices with less than this between them (s)
+  HAND: 0.1,     // a hand-off: two pieces of different voices with less than this between them (s),
+                 // where one can start before the other ends
   RWIN: 0.4,     // ... where each voice's reach across it is traced with prints this long (s)
   RSTEP: 0.1,    // ... every this many seconds
   REACH: 1.0,    // ... at most this far past the hand-off (s)
@@ -164,13 +165,18 @@ export async function findVoices(pieces, printer, onProgress) {
     }
     if (++done % 16 === 0) onProgress?.(0.6 + 0.2 * done / nPieces);
   }
-  const reach = await edgeReach(out, info, voices, printer, f => onProgress?.(0.8 + 0.2 * f));
+  // the reach only moves edges outwards: if tracing it fails, the rest still stands
+  let reach = {};
+  try { reach = await edgeReach(out, info, voices, printer, f => onProgress?.(0.8 + 0.2 * f)); } catch (e) {
+    if (e?.cancelled != null) throw e;
+  }
   return { pieces: out, info, voices, check, segments: segs.length, reach };
 }
 
 /**
  * How far each voice reaches across each hand-off: pieces i and i+1 of two different clear voices
- * with less than HARD seconds between them. From the piece's edge outwards in RSTEP steps, prints
+ * with less than HAND seconds between them (with a longer pause, one voice has stopped before the
+ * other starts, and the edges there need no trace). From the piece's edge outwards in RSTEP steps, prints
  * of RWIN seconds centred there, while that piece's voice still beats the other one; the
  * reach ends halfway between the last such point and the first where the other voice wins (or
  * RWIN/2 past the last, at REACH). Returns { [i]: { fwd, back } }: `fwd`, where the voice of piece i
@@ -185,7 +191,7 @@ export async function edgeReach(pieces, info, voices, printer, onProgress) {
     for (let t = x; dir > 0 ? t <= Math.min(limit, x + V.REACH) + 1e-6 : t >= Math.max(limit, x - V.REACH) - 1e-6; t += dir * V.RSTEP) {
       const [u] = await printer([[Math.max(0, t - V.RWIN / 2), Math.min(end, t + V.RWIN / 2)]]);
       if (dot(u, mine) - dot(u, other) > -V.RTOL) last = t;
-      else if ((t - x) * dir > 0) { first = t; break; }
+      else { first = t; break; }
     }
     if (last == null) return x;
     const c = first != null ? (last + first) / 2 : last + dir * V.RWIN / 2;
@@ -193,7 +199,7 @@ export async function edgeReach(pieces, info, voices, printer, onProgress) {
   };
   for (let i = 0; i + 1 < pieces.length; i++) {
     const p = pieces[i], q = pieces[i + 1], a = info[i].v, b = info[i + 1].v;
-    if (q.s - p.e >= V.HARD || a < 0 || b < 0 || a === b) continue;
+    if (q.s - p.e >= V.HAND || a < 0 || b < 0 || a === b) continue;
     out[i] = {
       fwd: await trace(p.e, 1, voices[a].c, voices[b].c, q.e),
       back: await trace(q.s, -1, voices[b].c, voices[a].c, p.s),
@@ -299,10 +305,12 @@ export function voiceLangs(pieces, cal, vo) {
   const items = cal.items.map(it => ({ ...it })), changed = [];
   vo.info.forEach((x, i) => {
     const it = items[i];
-    // two voices at once: the kept language is in it, whichever that is
+    // two voices at once: the kept language is in it, whichever that is (both languages' voices
+    // close, and neither clearly closer)
     const by = {};
     if (x.sims && x.v < 0) x.sims.forEach((sc, k) => { const l = names[k]; if (l && l !== 'mixed' && !(by[l] >= sc)) by[l] = sc; });
-    if (Object.values(by).filter(sc => sc >= V.BOTH).length >= 2) { it.both = true; changed.push(i); return; }
+    const top = Object.values(by).sort((a, b) => b - a);
+    if (top.length >= 2 && top[1] >= V.BOTH && top[0] - top[1] < V.CLEAR) { it.both = true; changed.push(i); return; }
     if (!x.sims || x.v < 0 || !names[x.v] || names[x.v] === 'mixed') {
       // no voice, or a voice that speaks both: Whisper's answer stays; but a piece split from a mixed
       // one has Whisper's answer of the whole: it becomes a question unless its voice is clear
