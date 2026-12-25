@@ -187,13 +187,15 @@ async function retrying(where, job, again) {
       if (n > 3 || !again()) { if (again() && where !== 'transcribe') fail(e, where); throw e; }
       console.warn(`speech worker: ${e.message} (${where}), try ${n + 1} of 4`);
       const was = [S.stKey, S.stF];
-      status('retry');
+      // (the transcript after the cut is quiet: the cut doesn't wait for it)
+      const say = where !== 'transcribe' || WORDS;
+      if (say) status('retry');
       if (PHONE && n >= 2) S.threads = 1;
       // a worker that still answers gives its audio back; one that stopped is gone already
       try { await park(); } catch (x) { try { worker?.terminate(); } catch (y) { /* gone */ } worker = null; parked = { lost: true }; }
       await sleep(1500 * n);
       if (!again()) throw e;
-      status(...was);
+      if (say) status(...was);
     }
   }
 }
@@ -553,6 +555,9 @@ function placeCut() {
   S.cutReady = true;
   changed();
   status('edges', 1);
+  status('ready');
+  // the screen needn't stay on for the timeline's words (the word review waits for them)
+  if (!WORDS) stayAwake('analysis', false);
   if (S.step === 2) liveMeta();
   transcribe();
 }
@@ -683,7 +688,9 @@ async function transcribe(resume = false) {
     resetLive();
     changed();
   }
-  status('asr', S.asrN ? S.asrK / S.asrN : 0);
+  // the transcript only reports where it is the review (the word review); otherwise it fills the
+  // timeline's words quietly
+  if (WORDS) status('asr', S.asrN ? S.asrK / S.asrN : 0);
   try {
     // on phones one window per worker (a fresh one before the first, after the language step); how
     // sure Whisper was of each word is asked only by the word review
@@ -704,14 +711,14 @@ async function transcribe(resume = false) {
   } catch (e) {
     if (e?.code !== 'cancelled') console.warn('words left out:', e?.message || e);
     // a transcript that failed is let go (the cut doesn't need it): the analysis is over
-    if (S.tjob === id) { S.tjob = null; status(null); stayAwake('analysis', false); }
+    if (S.tjob === id) { S.tjob = null; if (WORDS) status(null); stayAwake('analysis', false); }
     return;
   }
   if (S.tjob !== id) return;
   S.asrDone = true;
   changed();
   stayAwake('analysis', false);
-  status('ready');
+  if (WORDS) status('ready');
   moveCaret();
   if (S.step === 2) liveMeta();
   if (S.step === 3) renderSummary();
@@ -786,7 +793,7 @@ function onWords(m) {
   if (m.k < S.asrK) { S.redo[m.k] = m.words.length === S.winN[m.k]; return; }
   S.asrK = m.k + 1; S.asrN = m.n; S.asrBase = m.base + m.words.length;
   S.winBase[m.k] = m.base; S.winN[m.k] = m.words.length;
-  status('asr', (m.k + 1) / m.n);
+  if (WORDS) status('asr', (m.k + 1) / m.n);
   L.winTo[m.k] = m.to;
   // the words come in one go per window; they are revealed one after the other, as if typed
   const step = Math.min(45, 2800 / Math.max(1, m.words.length));
