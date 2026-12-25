@@ -155,6 +155,8 @@ const ask = (msg, until, transfer) => new Promise((res, rej) => {
 const cancel = id => { if (id && worker) worker.postMessage({ type: 'cancel', id }); };
 /** Closes the worker, keeping its audio on the page, so all the memory it held is freed. */
 async function park() {
+  // a worker on its way is let in first, then put away
+  if (waking) await waking.catch(() => {});
   if (!worker || parked) return;
   await awake();
   const g = await ask({ type: 'give' }, 'given');
@@ -451,10 +453,16 @@ async function onFile(file) {
   $('#error').hidden = true;
   S.file = file;
   S.threads = 0;
-  S.voP = null; S.vo = null; S.voices = null;
-  // nothing of the video before counts any more: its audio, its languages, its cut and its MP4
-  cancel(S.lidJob);
+  // nothing of the video before counts any more: its audio, its voices, its languages, its cut,
+  // its transcript and its MP4 (one being made is stopped). The languages chosen for it are offered
+  // again, to confirm for this one
+  cancel(S.voJob); cancel(S.lidJob); cancel(S.tjob);
+  job?.ac.abort();
+  clearTimeout(keepT);
+  S.voP = null; S.vo = null; S.voices = null; S.voJob = null;
   S.lidJob = null; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
+  if (S.langs) S.spoken = S.langs.slice();
+  S.langs = null; S.keep = null;
   resetText();
   dropOut();
   S.max = 0;
@@ -482,11 +490,14 @@ async function onFile(file) {
 
 /** Everything that needs no answer from the user: the audio, split into pieces. */
 async function analyze() {
+  // (each step checks that the video is still the one it started for)
+  const file = S.file;
   status('ffmpeg', 0);
   await ffmpegLoad((got, total) => status('ffmpeg', total ? got / total : 0));
+  if (S.file !== file) return;
   status('audio', 0);
-  const file = S.file;
   const a16 = await audio16k(file, s => status('audio', s / S.src.duration));
+  if (S.file !== file) return;
   // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
   if (PHONE) ffmpegFree();
   S.duration = a16.length / 16000;
@@ -497,6 +508,7 @@ async function analyze() {
     first = null;
     return ask({ type: 'audio', audio: a }, 'pieces', [a.buffer]);
   }, () => S.file === file);
+  if (S.file !== file) return;
   S.pieces = P.pieces;
   S.db = new Float32Array(P.db);
   S.prepared = true;
@@ -511,6 +523,7 @@ async function findLangs() {
   cancel(S.lidJob);
   S.lidJob = id; S.lidLangs = langs; S.cal = null; S.probs = null; S.cutReady = false;
   stayAwake('analysis', true);
+  $('#error').hidden = true;
   if (S.step === 1) renderLangs();
   let probs;
   if (langs.length === 1) probs = S.pieces.map(() => ({ [langs[0]]: 1 }));
@@ -530,7 +543,11 @@ async function findLangs() {
         }, () => S.lidJob === id);
         probs.push(...r.probs);
       }
-    } catch (e) { return; }
+    } catch (e) {
+      // the same languages confirmed again try again
+      if (S.lidJob === id) S.lidLangs = null;
+      return;
+    }
   }
   if (S.lidJob !== id) return;
   S.probs = probs;
@@ -568,7 +585,7 @@ function placeCut() {
  *  and the languages come from Whisper alone. */
 function voicesOnce() {
   S.voP ??= (async () => {
-    const file = S.file, id = ++jobs;
+    const file = S.file, id = S.voJob = ++jobs;
     status('voice', 0);
     try {
       let r;
@@ -625,6 +642,7 @@ function toggleSpoken(l) {
 }
 
 function editLangs() {
+  clearTimeout(keepT);
   S.spoken = S.langs.slice();
   S.langs = null;
   renderLangs();
@@ -658,8 +676,10 @@ function pickKeep(l) {
   renderLangs();
   // before the languages are known the transcript waits for them (findLangs starts it)
   if (changed) { resetText(); if (S.cal) placeCut(); }
-  setTimeout(() => go(2), 250);
+  clearTimeout(keepT);
+  keepT = setTimeout(() => { if (S.langs && S.keep === l && S.step === 1) go(2); }, 250);
 }
+let keepT = 0;
 
 // ------------------------------------------------------------------------------- transcription
 
@@ -689,6 +709,8 @@ async function transcribe(resume = false) {
     resetLive();
     changed();
   }
+  // while a video is being made the transcript waits for it (make() goes on with it after)
+  if (busy) { S.tjob = null; S.asrHeld = true; return; }
   // the transcript only reports where it is the review (the word review); otherwise it fills the
   // timeline's words quietly
   if (WORDS) status('asr', S.asrN ? S.asrK / S.asrN : 0);
@@ -976,7 +998,12 @@ function undoDec(op) {
 // ------------------------------------------------------------------------------- the editor
 
 let editor = null;
-const changed = () => editor?.update();
+/** The cut (or what it is made of) changed: the timeline follows, and a video being made of the
+ *  cut before is stopped, whichever step is showing. */
+function changed() {
+  editor?.update();
+  if (job && job.sig !== sigNow()) job.ac.abort();
+}
 
 /** What the review step's editor reads, and how it gives back the user's answers and edits. */
 function editorApi() {
@@ -1041,7 +1068,7 @@ function holdWords() {
   S.asrHeld = true;
 }
 function resumeWords() {
-  if (!S.asrHeld) return;
+  if (!S.asrHeld || busy) return;
   S.asrHeld = false;
   if (S.cutReady && S.wordsLang === S.keep) transcribe(true);
 }
@@ -1116,10 +1143,15 @@ function exportUI() {
   if (job && job.sig !== s) job.ac.abort();
   if (S.step === 3) renderSummary();
   clearTimeout(soon);
+  soon = 0;
   // a moment's wait, so that a quick change of size doesn't start a video only to stop it
   if (S.step === 3 && s && !S.out && !busy && S.failed !== s && cut().segs.length) {
     making(0);
-    soon = setTimeout(() => { if (S.step === 3 && !S.out && !busy && sigNow() === s) make(); else exportUI(); }, 350);
+    soon = setTimeout(() => {
+      soon = 0;
+      if (S.step === 3 && !S.out && !busy && sigNow() === s) make();
+      else { exportUI(); if (!soon) resumeWords(); }
+    }, 350);
   } else if (!busy) $('#progress').hidden = true;
   navUI();
 }
@@ -1183,9 +1215,9 @@ async function make() {
     job = null;
     stayAwake('make', false);
     $('#progress').hidden = true;
-    resumeWords();
-    // and the video of the cut as it is now, if that is another one
+    // the video of the cut as it is now, if that is another one; else the transcript goes on
     exportUI();
+    if (!soon) resumeWords();
   }
 }
 

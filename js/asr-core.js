@@ -162,14 +162,41 @@ function toSource(map, t) {
 /** Transcribes one packed window in `lang`, with word timings mapped back to the source and the
  *  index of the block each word is in (`b`). Also returns the raw chunk texts, for `scoreWords`. */
 export async function transcribeWindow(W, win, lang) {
-  const r = await W.asr(win.audio, { language: LANGS[lang], task: 'transcribe', return_timestamps: 'word' });
-  const chunks = (r.chunks || []).filter(c => c.text && c.text.trim());
+  const opt = { language: LANGS[lang], task: 'transcribe', return_timestamps: 'word' };
+  let chunks = await heard(W, win, opt);
+  // Whisper can go round in a loop, saying the same few words over and over to the end of the
+  // window (seen with the base model on a phone: "da diva, da diva, ..." 110 times). Once more,
+  // made to repeat itself less; whatever still loops is cut where the loop starts
+  let at = loopAt(chunks.map(c => c.text));
+  if (at >= 0) {
+    const again = await heard(W, win, { ...opt, repetition_penalty: 1.2 });
+    const at2 = loopAt(again.map(c => c.text));
+    if (at2 < 0 || at2 > at) { chunks = again; at = at2; }
+    if (at >= 0) chunks = chunks.slice(0, at);
+  }
   const words = chunks.map(c => {
     const a = toSource(win.map, c.timestamp[0]);
     const b = toSource(win.map, c.timestamp[1] ?? c.timestamp[0] + 0.2);
     return { w: c.text.trim(), s: a.t, e: Math.max(a.t + 0.05, b.block === a.block ? b.t : a.t + 0.3), b: a.block?.i };
   });
   return { words, texts: chunks.map(c => c.text) };
+}
+const heard = async (W, win, opt) => ((await W.asr(win.audio, opt)).chunks || []).filter(c => c.text && c.text.trim());
+
+/** Where a transcript starts going round in a loop: the end of the first saying of a phrase of 1 to
+ *  6 words that is then said again at least LOOP - 1 more times in a row; -1 if it doesn't. (People
+ *  do repeat themselves, "Joel profetizou, Joel profetizou", but not five times over.) */
+export const LOOP = 5;
+export function loopAt(texts) {
+  const t = texts.map(bare);
+  for (let i = 0; i < t.length; i++) {
+    for (let n = 1; n <= 6 && i + LOOP * n <= t.length; n++) {
+      let r = 1;
+      while (i + (r + 1) * n <= t.length && t.slice(i + r * n, i + (r + 1) * n).every((w, j) => w === t[i + j])) r++;
+      if (r >= LOOP) return i + n;
+    }
+  }
+  return -1;
 }
 
 const softmaxRow = (row) => {

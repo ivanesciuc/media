@@ -44,8 +44,8 @@ export function plan(S, { phone = false, mb = 80 } = {}) {
   return { key: runKey(S), ids, w, hi: {}, k: {}, shown: 0, dlAt: 0, vp: null, vpDone: false };
 }
 
-/** What makes an analysis the same one. */
-export const runKey = S => [S.file?.name, S.file?.size, S.src?.duration, (S.langs || []).join(), S.keep].join('|');
+/** What makes an analysis the same one (a language step run again is another one). */
+export const runKey = S => [S.file?.name, S.file?.size, S.src?.duration, (S.langs || []).join(), S.keep, S.lidJob].join('|');
 
 /** Each stage's progress (0-1, never less than before in this count) and the whole's. `done`:
  *  the cut is ready. */
@@ -133,6 +133,8 @@ export function createProgress(env) {
       box.classList.add('closing');
       closing = setTimeout(() => {
         shut();
+        // a new analysis, even of the same video and languages, starts its own count
+        P = null;
         env.done?.();
         document.getElementById('reviewQ')?.focus({ preventScroll: true });
       }, fade);
