@@ -27,7 +27,7 @@
 (function () {
   var t = Date.parse(document.lastModified);
   var q = '?v=' + (isNaN(t) ? Date.now() : Math.round(t / 1000)).toString(36);
-  var mods = ['app', 'analyze', 'asr-core', 'compositor', 'editor', 'ffmpeg', 'formats', 'i18n', 'render', 'segment', 'voices']
+  var mods = ['app', 'analyze', 'asr-core', 'compositor', 'editor', 'ffmpeg', 'formats', 'i18n', 'progress', 'render', 'segment', 'voices']
     .map(function (m) { return 'js/' + m + '.js'; })
     .concat(['classes', 'const', 'errors', 'index', 'types', 'utils'].map(function (m) { return 'vendor/ffmpeg/' + m + '.js'; }));
   var map = { imports: {} };
@@ -104,13 +104,12 @@
 
   <!-- 02 languages: which ones the video has, then which one stays -->
   <section class="step" data-step="1" hidden>
-    <p class="k" data-k></p>
+    <p class="k" data-kicker></p>
     <div class="filecard" id="filecard"></div>
     <div id="q1">
       <h2 class="big-h" data-t="spokenQ"></h2>
       <p class="lede" data-t="spokenHint"></p>
       <div class="langs" id="spoken"></div>
-      <button class="btn primary" id="langsNext" data-t="next" disabled></button>
     </div>
     <div id="q2" hidden>
       <p class="chosen" id="chosen"></p>
@@ -122,11 +121,10 @@
 
   <!-- 03 review: the cut on a timeline, and a preview of it -->
   <section class="step" data-step="2" hidden>
-    <p class="k" data-k></p>
-    <h2 class="big-h" id="reviewQ" data-t="reviewQ"></h2>
+    <p class="k" data-kicker></p>
+    <h2 class="big-h" id="reviewQ" data-t="reviewQ" tabindex="-1"></h2>
     <p class="lede" id="textHint"></p>
     <div class="livebar" id="liveBar" aria-live="polite"></div>
-    <p class="small" id="phoneHint" data-t="phoneHint" hidden></p>
     <div class="live" id="live" hidden></div>
     <div class="editor" id="editor">
       <div class="ed-view"><video id="edVideo" playsinline preload="auto"></video><span class="ed-tag" id="edTag"></span></div>
@@ -163,39 +161,22 @@
         <span class="ed-time" id="cutTotal">00:00.0</span>
       </div>
     </div>
-    <button class="btn primary" id="textNext" data-t="next"></button>
   </section>
 
-  <!-- 04 format -->
+  <!-- 04 export: the video in its own shape, made from the cut as it is now -->
   <section class="step" data-step="3" hidden>
-    <p class="k" data-k></p>
-    <h2 class="big-h" data-t="fmtQ"></h2>
-    <div class="fmt-layout">
-      <div class="formats" id="formats"></div>
-      <div class="preview-one"><canvas id="fmtPreview"></canvas><span class="small" id="fmtSize"></span></div>
-      <div class="framing">
-        <div class="seg" id="fit">
-          <button data-fit="fill" class="on" data-t="fill"></button><button data-fit="blur" data-t="blur"></button>
-        </div>
-        <label class="slider" id="panWrap"><span class="flabel" data-t="framing"></span><input type="range" id="pan" min="0" max="1" step="0.01" value="0.5"></label>
-      </div>
-      <div class="go"><button class="btn primary" id="fmtNext" data-t="next"></button></div>
-    </div>
-  </section>
-
-  <!-- 05 export -->
-  <section class="step" data-step="4" hidden>
-    <p class="k" data-k></p>
+    <p class="k" data-kicker></p>
     <h2 class="big-h" data-t="exportQ"></h2>
     <div class="summary" id="summary"></div>
     <div class="done-note wait" id="waitMake" data-t="waitMake" hidden></div>
     <div class="opts">
       <div><span class="flabel" data-t="quality"></span>
-        <div class="seg" id="res"><button data-res="1080" class="on">1080p</button><button data-res="720">720p</button></div></div>
+        <div class="seg" id="res"></div>
+        <span class="small" id="shape"></span></div>
       <label class="check"><input type="checkbox" id="voice" checked><span data-t="voice"></span></label>
     </div>
-    <button class="btn primary big" id="make" data-t="make"></button>
     <div class="progress" id="progress" hidden><div class="pbar"><i id="pbar"></i></div><span class="small" id="ptxt"></span></div>
+    <button class="btn primary big" id="make" data-t="make" hidden></button>
     <div class="result" id="result" hidden>
       <video id="outVideo" controls playsinline></video>
       <div class="actions">
@@ -209,6 +190,30 @@
 </main>
 
 <div class="pop" id="pop" role="dialog" hidden></div>
+
+<!-- the way between the steps: back, where you are, and on -->
+<nav class="stepnav" id="stepnav" hidden>
+  <div class="sn-in">
+    <button class="sn-back" id="navBack" type="button"><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-t="back"></span></button>
+    <p class="sn-where" id="navWhere"></p>
+    <button class="btn primary sn-next" id="navNext" type="button"><span id="navNextTxt"></span><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </div>
+</nav>
+
+<!-- the analysis, over the review step until it is done (js/progress.js) -->
+<div class="pmodal" id="pmodal" hidden>
+  <div class="pm-card" role="dialog" aria-modal="true" aria-labelledby="pmTitle" aria-describedby="pmLede" tabindex="-1">
+    <h2 class="pm-title" id="pmTitle" data-t="pm.title"></h2>
+    <p class="pm-lede" id="pmLede" data-t="pm.lede"></p>
+    <div class="pm-pct" aria-hidden="true"><b id="pmPct">0%</b><span data-t="pm.ready"></span></div>
+    <div class="pm-bar" id="pmBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="pmTitle"></div>
+    <p class="pm-stage" id="pmStage" aria-live="polite"></p>
+    <p class="pm-note" id="pmNote" hidden></p>
+    <p class="pm-err" id="pmErr" role="alert" hidden></p>
+    <p class="small pm-phone" id="pmPhone" data-t="phoneHint" hidden></p>
+    <button class="linkbtn pm-back" id="pmBack" type="button"><span aria-hidden="true">‹ </span><span data-t="pm.back"></span></button>
+  </div>
+</div>
 
 <footer class="foot"><div class="wrap"><span data-t="footer"></span></div></footer>
 

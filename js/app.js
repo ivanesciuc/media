@@ -1,23 +1,27 @@
-// Page controller: upload -> languages -> review -> format -> export.
+// Page controller: upload -> languages -> review -> export.
 // The analysis runs in the background (the speech model starts loading as soon as the page opens):
 // the audio is split into pieces while the user says which languages the video has; then who
 // speaks when (voices.js: a piece where the voice changes is split there), the language of each
 // piece among those (a clear voice decides it too), and the kept language is transcribed window
 // by window.
+// While the analysis runs, the review step waits behind a pop-up with its progress (progress.js).
 // The review step shows the cut on a timeline of the whole video (editor.js): the original video
 // darkens where the cut leaves it out, the edges of what stays can be dragged, and a preview of the
 // result plays below. The cut keeps improving while Whisper works through the kept language; the
 // user's edits sit on top of it. Whisper's open questions (a phrase whose language is unclear, or a
 // word it was unsure of right at a hand-off) are red on the timeline. The output is the video cut
-// down to one language, with the voice cleaned up. The earlier word-by-word review of the text is
-// kept for later behind ?review=words (docs/word-review.md).
+// down to one language, in the shape it was recorded in, with the voice cleaned up; it is made
+// again by itself whenever the cut it was made from changes. A bar at the bottom (and the
+// browser's own back and forward) moves between the steps without losing anything. The earlier
+// word-by-word review of the text is kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
 import { calibrate, buildBlocks, refineBlocks, dropRanges, dropSpan, applyEdits, timeline, weakGroups, atHandoff } from './analyze.js';
 import { V as VOICE, voiceLangs, wordVoice } from './voices.js';
 import { createEditor } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio } from './ffmpeg.js';
-import { openVideo, grabFrames, render, still, outFps, canEncode, tidyOutputs } from './render.js';
+import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
+import { createProgress, STAGE_OF } from './progress.js';
 
 const $ = s => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -44,14 +48,13 @@ const WORDS = new URLSearchParams(location.search).get('review') === 'words';
 
 const S = {
   ui: pickLang(), step: 0, max: 0, device: 'wasm',
-  file: null, src: null, url: null, fps: 30, thumbs: [], clip: null,
+  file: null, src: null, url: null, fps: 30, clip: null,
   pieces: null, db: null, duration: 0, prepared: false, voP: null, vo: null, voices: null,
   spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
   langDec: {}, auto: {}, fixes: {}, doubts: [], ops: [], f16: false,
   threads: 0, audioKept: null, audioCopy: null, // speech worker threads (0: ONNX Runtime's choice); the audio copy
-  fmt: '9x16', fit: 'fill', pan: 0.5,
-  res: 1080, voice: true, out: null,
+  res: 1080, voice: true, out: null, // out: the video made, {sig, url, name, file}
 };
 let t = makeT(S.ui);
 
@@ -246,30 +249,38 @@ function applyTexts() {
   document.querySelectorAll('.ui-lang button').forEach(b => b.classList.toggle('on', b.dataset.ui === S.ui));
   $('#notes').replaceChildren(...t('notes').map(n => el('li', {}, n)));
   $('#modeHint').textContent = t('modeHint', { mb: MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'] });
+  $('#stepnav').setAttribute('aria-label', t('stepsL'));
+  $('#rail').setAttribute('aria-label', t('stepsL'));
   rail();
   closePop();
   if (S.step >= 1) renderLangs();
   if (S.step === 2) { renderLive(); editor?.show(); }
-  if (S.step >= 3) renderFormats();
-  if (S.step === 4) renderSummary();
+  if (S.step === 3) renderSummary();
   status(S.stKey, S.stF);
 }
 
 function rail() {
   const r = $('#rail');
-  r.replaceChildren(...t('steps').map((name, i) => el('li', {
-    class: i === S.step ? 'now' : i <= S.max ? 'done' : '',
-    onclick: () => { if (i <= S.max && i !== S.step) go(i); },
-  }, el('b', {}, String(i + 1).padStart(2, '0')), name)));
-  // the sticky bar and each step's kicker say where you are
+  // each step is a button: the ones already reached (and still possible) take you back there
+  r.replaceChildren(...t('steps').map((name, i) => {
+    const now = i === S.step, open = !now && canGo(i);
+    // a step reached before that can't be opened now (its languages are being changed) looks not reached
+    return el('li', { class: now ? 'now' : open ? 'done' : '' },
+      el('button', { type: 'button', disabled: !now && !open, 'aria-current': now ? 'step' : null, onclick: () => { if (open) go(i); } },
+        el('b', {}, String(i + 1).padStart(2, '0')), el('span', {}, name)));
+  }));
+  // the sticky bar and each step's kicker say where you are. The kickers are marked data-kicker:
+  // the timeline's grips carry a data-k of their own (editor.js)
   const names = t('steps'), n = names.length, i = S.step;
   const k = () => [t('stepK', { i: i + 1, n }) + ' · ', el('b', {}, names[i])];
   $('#where').replaceChildren(...(i ? k() : []));
-  document.querySelectorAll('.step [data-k]').forEach(e => e.replaceChildren(...k()));
+  document.querySelectorAll('.step [data-kicker]').forEach(e => e.replaceChildren(...k()));
   $('#prog').style.transform = `scaleX(${i / (n - 1)})`;
 }
 
-function go(i) {
+/** Shows step i. `push` (the default) makes it an entry in the browser's history, so that its back
+ *  and forward buttons move between the steps; a move made by those buttons passes false. */
+function go(i, push = true) {
   S.step = i;
   S.max = Math.max(S.max, i);
   closePop();
@@ -279,17 +290,114 @@ function go(i) {
   if (i === 2) { renderLive(); requestAnimationFrame(() => editor?.show()); } else editor?.pause();
   // the pill: hidden on the review step, back on the others while there is news
   if (i === 2) $('#status').hidden = true; else if (S.stKey && S.stKey !== 'ready') status(S.stKey, S.stF);
-  if (i === 3) renderFormats();
-  if (i === 4) renderSummary();
+  if (i === 3) exportUI();
+  if (push) remember(screen());
+  navUI();
+  progress?.update();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
+// ---- moving between the steps: the bar at the bottom, the rail, and the browser's back / forward
+
+// The screens, in order: 0 the video, 1 which languages, 1.5 which one stays (the same step), 2 the
+// review, 3 the export. Each one shown is an entry in the browser's history (`trail` holds the
+// screen of each entry, `n` the one shown), so its back button goes back a screen instead of
+// leaving the page, which lost the work.
+const H = { n: 0, trail: [0] };
+let leaving = false;
+const screen = () => (S.step === 1 && S.langs ? 1.5 : S.step);
+/** Whether step i can be shown now: it was reached before, and what it needs is still there. */
+function canGo(i) {
+  if (i === 0) return true;
+  if (!S.file || i > S.max) return false;
+  return i < 2 || !!(S.keep && S.langs?.includes(S.keep));
+}
+function remember(scr) {
+  if (H.trail[H.n] === scr) return;
+  H.n++;
+  H.trail.length = H.n;
+  H.trail.push(scr);
+  history.pushState({ scr, n: H.n }, '');
+}
+/** Shows a screen (see H); `push` as in go(). */
+function show(scr, push = true) {
+  if (scr === 1.5 && !S.langs) { if (S.spoken.length) confirmLangs(false); else scr = 1; }
+  if (scr === 1 && S.langs) editLangs();
+  go(Math.floor(scr), push);
+}
+/** One screen back: through the browser's history when that is where it leads, so the history
+ *  and the page agree. */
+function back() {
+  const now = screen();
+  const to = now === 1.5 ? 1 : now === 2 ? (S.langs ? 1.5 : 1) : Math.max(0, now - 1);
+  if (H.n > 0 && H.trail[H.n - 1] === to) history.back();
+  else show(to);
+}
+addEventListener('popstate', e => {
+  const st = e.state;
+  if (!st || st.scr == null) return;
+  H.n = st.n;
+  let scr = st.scr;
+  // a screen that can't be shown any more (its question was changed since): the nearest before it
+  while (scr > 0 && !(canGo(Math.floor(scr)) && (scr !== 1.5 || S.langs || S.spoken.length))) scr = scr === 2 ? 1.5 : scr === 1.5 ? 1 : Math.floor(scr) - 1;
+  H.trail[H.n] = scr;
+  if (scr !== st.scr) history.replaceState({ scr, n: H.n }, '');
+  show(scr, false);
+});
+// a video is loaded: leaving the page loses the work, so the browser asks first (computers; a
+// phone's browser doesn't ask)
+addEventListener('beforeunload', e => { if (S.file && !leaving) { e.preventDefault(); e.returnValue = ''; } });
+
+/** The step's way on: the label of the bar's right button, whether it can be pressed, and what it does. */
+function nextStep() {
+  const label = t('next');
+  switch (S.step) {
+    case 0: return { label, ok: canGo(1), run: () => go(1) };
+    case 1: return S.langs ? { label, ok: canGo(2), run: () => go(2) } : { label, ok: S.spoken.length > 0, run: () => confirmLangs() };
+    case 2: return { label, ok: ready(), run: () => go(3) };
+    default: {
+      // the export: the download, once the video of the cut as it is now is made
+      if (S.out) return { label: t('download'), ok: true, run: () => $('#dl').click() };
+      const again = !busy && S.failed != null && S.failed === sigNow() && cut().segs.length > 0;
+      return again ? { label: t('make'), ok: true, run: make } : { label: t('download'), ok: false };
+    }
+  }
+}
+function navUI() {
+  const nav = $('#stepnav');
+  // on the cover there is nowhere to go until a video is in
+  nav.hidden = S.step === 0 && !S.file;
+  document.body.classList.toggle('has-nav', !nav.hidden);
+  if (nav.hidden) return;
+  const names = t('steps'), i = S.step;
+  $('#navBack').style.visibility = i === 0 ? 'hidden' : '';
+  $('#navWhere').replaceChildren(el('small', {}, t('stepK', { i: i + 1, n: names.length })), el('b', {}, names[i]));
+  const nx = nextStep();
+  $('#navNextTxt').textContent = nx.label;
+  $('#navNext').disabled = !nx.ok;
+}
+
 let hideTimer = 0;
+let progress = null; // the analysis pop-up over the review step (progress.js)
+/** When the cut becomes ready (or stops being ready: other languages), the review's way on and
+ *  the export step follow; and so does the export step when the analysis still moves the cut once
+ *  it is ready (`key`: the news that came in). */
+let wasReady = false;
+function readyNow(key) {
+  const r = ready();
+  if (r !== wasReady) {
+    wasReady = r;
+    navUI();
+    if (S.step === 3) exportUI();
+  } else if (r && S.step === 3 && (STAGE_OF[key] === 'cut' || key === 'ready')) exportUI();
+}
 function status(key, f) {
   S.stKey = key; S.stF = f;
   const box = $('#status');
   const downloading = S.dl != null && S.dl < 1;
+  progress?.update();
   if (S.step === 2) liveMeta();
+  readyNow(key);
   // the review step says the same in its own line, and the pill would cover its timeline
   if ((!key && !downloading) || S.step === 2) { box.hidden = true; return; }
   // while the speech model downloads, that is the news
@@ -298,7 +406,9 @@ function status(key, f) {
   else if (key === 'lid' && !S.modelReady) { key = 'modelInit'; f = null; }
   box.hidden = false;
   box.classList.toggle('ready', key === 'ready');
-  $('#statusTxt').textContent = t('st.' + key, { p: f != null ? pct(f) : '' });
+  // a key with no text of its own (a stage another part of the page reports) says the stage's name
+  const said = t('st.' + key, { p: f != null ? pct(f) : '' }), stage = STAGE_OF[key] ? t('stage.' + STAGE_OF[key]) : '';
+  $('#statusTxt').textContent = said !== 'st.' + key ? said : stage ? `${stage}… ${f != null ? pct(f) : ''}` : '';
   $('#statusBar').style.width = key === 'ready' ? '100%' : f != null ? pct(f) : '15%';
   clearTimeout(hideTimer);
   if (key === 'ready') hideTimer = setTimeout(() => { if (S.stKey === 'ready') box.hidden = true; }, 5000);
@@ -317,8 +427,10 @@ function fail(e, where) {
   const box = $('#error');
   box.replaceChildren(el('span', {}, msg), el('small', { class: 'detail' }, detail));
   box.hidden = false;
-  // on a phone the message sits below the step; bring it into view
-  requestAnimationFrame(() => box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  // the analysis pop-up shows it too; elsewhere it sits below the step on a phone: bring it into view
+  progress?.update();
+  if (!progress?.isOpen()) requestAnimationFrame(() => box.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  navUI();
 }
 
 // ------------------------------------------------------------------------------- 01 upload
@@ -334,10 +446,16 @@ async function onFile(file) {
   S.file = file;
   S.threads = 0;
   S.voP = null; S.vo = null; S.voices = null;
+  // nothing of the video before counts any more: its audio, its languages, its cut and its MP4
+  cancel(S.lidJob);
+  S.lidJob = null; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
+  resetText();
+  dropOut();
+  S.max = 0;
   try {
     S.src = await openVideo(file);
-  } catch (e) { fail(e); return; }
-  if (!S.src.hasAudio) { fail(Object.assign(new Error('no audio'), { code: 'noaudio' })); return; }
+  } catch (e) { S.file = null; fail(e); return; }
+  if (!S.src.hasAudio) { S.file = null; fail(Object.assign(new Error('no audio'), { code: 'noaudio' })); return; }
   S.url = URL.createObjectURL(file);
   S.fps = outFps(S.src.fps);
   // the review step's editor plays the original; the word review has its own small player for the
@@ -353,10 +471,6 @@ async function onFile(file) {
     el('span', {}, `${(file.size / 1048576).toFixed(0)} MB`));
   go(1);
   stayAwake('analysis', true);
-  // a few frames for the format previews, spread over the video
-  grabFrames(S.src, [0.15, 0.35, 0.55, 0.75].map(f => f * S.src.duration), 960)
-    .then(f => { S.thumbs = f.filter(Boolean); if (S.step === 3) renderFormats(); })
-    .catch(e => console.warn('thumbs', e));
   analyze().catch(e => { status(null); fail(e, 'analyze'); });
 }
 
@@ -469,11 +583,10 @@ function renderLangs() {
       return el('button', { class: `lang pick${on ? ' on' : ''}`, 'aria-pressed': String(on), onclick: () => toggleSpoken(l) },
         el('span', { class: 'code' }, l.toUpperCase()), el('span', { class: 'nm' }, t('lang.' + l)), el('span', { class: 'tick', 'aria-hidden': 'true' }));
     }));
-    $('#langsNext').disabled = !S.spoken.length;
     return;
   }
   $('#chosen').replaceChildren(t('inVideo') + ' ', el('b', {}, S.langs.map(l => t('lang.' + l)).join(' · ')), ' ',
-    el('button', { class: 'linkbtn', onclick: editLangs }, t('change')));
+    el('button', { class: 'linkbtn', onclick: () => back() }, t('change')));
   const share = S.cal?.time || {};
   $('#langs').replaceChildren(...S.langs.map(l => el('button', { class: `lang${S.keep === l ? ' on' : ''}`, onclick: () => pickKeep(l) },
     el('span', { class: 'code' }, l.toUpperCase()), el('span', { class: 'nm' }, t('lang.' + l)),
@@ -484,15 +597,18 @@ function renderLangs() {
 function toggleSpoken(l) {
   S.spoken = S.spoken.includes(l) ? S.spoken.filter(x => x !== l) : [...S.spoken, l];
   renderLangs();
+  navUI();
 }
 
 function editLangs() {
   S.spoken = S.langs.slice();
   S.langs = null;
   renderLangs();
+  navUI();
 }
 
-function confirmLangs() {
+/** The first answer. `push` as in go(): the second question is a screen of its own in the history. */
+function confirmLangs(push = true) {
   if (!S.spoken.length) return;
   const langs = LANGS.filter(l => S.spoken.includes(l));
   const same = S.lidLangs && S.lidLangs.join() === langs.join();
@@ -505,6 +621,8 @@ function confirmLangs() {
     if (S.prepared) findLangs();
   }
   renderLangs();
+  if (push) remember(1.5);
+  navUI();
   window.scrollTo({ top: 0, behavior: 'smooth' });
   // one language: nothing to choose, nothing to cut
   if (langs.length === 1) pickKeep(langs[0]);
@@ -577,7 +695,7 @@ async function transcribe() {
   status('ready');
   moveCaret();
   if (S.step === 2) liveMeta();
-  if (S.step === 4) renderSummary();
+  if (S.step === 3) renderSummary();
 }
 
 /** The doubtful words at a hand-off that are long enough for their voice to say who said them
@@ -625,25 +743,13 @@ function renderLive() {
 
 const openDoubts = () => S.doubts.filter(d => (d.kind === 'word' ? d.fixed == null : d.kind === 'edge' ? d.keep == null : S.langDec[d.piece] == null)).length;
 
-/** The line above the text: what Whisper is doing, and how many doubts are open. */
+/** The line above the timeline: the voices, and how many doubts are open. (What the analysis is
+ *  doing is in the pop-up over the step until it is done.) */
 function liveMeta() {
   const box = $('#liveBar');
   if (!box) return;
-  let state;
-  // before the first words: the same news as the status pill (the model may still be on its way)
-  if (!S.cal) {
-    state = S.dl != null && S.dl < 1 ? t('st.model', { p: pct(S.dl) })
-      : S.stKey === 'voice' ? t('st.voice', { p: S.stF != null ? pct(S.stF) : '' })
-        : S.stKey === 'lid' && !S.modelReady ? t('st.modelInit')
-          : S.stKey === 'lid' && S.stF != null ? t('st.lid', { p: pct(S.stF) }) : t('liveWait');
-  }
-  else if (!S.asrDone) state = S.asrN ? t('liveOn', { i: Math.min(S.asrK + 1, S.asrN), n: S.asrN }) : t('liveStart');
-  else state = t('liveDone');
-  // a speech worker that stopped and is taking over again
-  if (S.stKey === 'retry') state = t('st.retry');
   const n = openDoubts();
   box.replaceChildren(...[
-    el('span', { class: `state${S.asrDone ? ' done' : ''}` }, state),
     S.voices?.on ? el('span', { class: 'voices', title: t('voicesTip') }, t('voicesOn', { n: S.cal.langs.length })) : null,
     S.doubts.length || S.asrDone ? el(n && !WORDS ? 'button' : 'span', { class: `count${n ? '' : ' none'}`, type: n && !WORDS ? 'button' : null, onclick: n && !WORDS ? () => editor?.nextDoubt() : null },
       n ? t(n === 1 ? 'doubt1' : 'doubtN', { n }) : t('noDoubts')) : null,
@@ -997,112 +1103,150 @@ function cut() {
   return { segs, total: segs.reduce((a, g) => a + g.frames / S.fps, 0) };
 }
 
-const fmtObj = () => FORMATS.find(f => f.id === S.fmt);
+/** The cut is ready: the language map, and the edges placed on it (here, once the kept language's
+ *  word timings are in; where the page sets S.cutReady, that says). Until then the review waits
+ *  behind the analysis pop-up and the export step waits instead of failing. */
+const cutReady = () => !!S.cal && (S.cutReady ?? (S.asrDone && S.wordsLang === S.keep));
+const ready = cutReady;
 
-/** The cut needs the language map and the word timings of the chosen language; until both are in,
- *  the export step waits instead of failing. */
-const ready = () => !!(S.cal && S.asrDone && S.wordsLang === S.keep);
-const frameOpt = () => ({ mode: S.fit, x: S.pan, y: 0.5 });
+// ------------------------------------------------------------------------------- 04 export
 
-// ------------------------------------------------------------------------------- 04 format
+// The video comes out in the shape it was recorded in: the whole picture, nothing cropped or added
+// (it goes on to an editing app anyway, where the shape can change). Only the size can be smaller.
+const ORIG = FORMATS.find(f => f.id === 'orig');
+const FRAME = { mode: 'fill', x: 0.5, y: 0.5 };
+/** The output size at a resolution: the source's own, with its short side at most `res` px. */
+const outSize = res => outputSize(ORIG, S.src.W, S.src.H, res);
+/** The shape's usual name (9:16, 16:9...), if it has one. */
+const ratioName = (W, H) => { const f = FORMATS.find(x => x.w && Math.abs(x.w / x.h - W / H) < 0.01); return f ? `${f.w}:${f.h}` : ''; };
+/** The resolutions to offer: 1080p and 720p, as the source's own shape, once each (a small source
+ *  is not made bigger, so both can be its own size). */
+const resOpts = () => [1080, 720].map(r => ({ r, ...outSize(r) })).filter((o, i, a) => a.findIndex(x => x.W === o.W && x.H === o.H) === i);
 
-function drawStill(canvas, img, W, H) {
-  canvas.width = W; canvas.height = H;
-  canvas.getContext('2d').drawImage(still(img, { W, H, frame: frameOpt() }), 0, 0);
+/** What a video is made from: the cut's stretches, the language, the size and the voice option. A
+ *  video made from anything else is not the cut as it is now, and is never offered. */
+const sigOf = c => { const { W, H } = outSize(S.res); return JSON.stringify([S.file?.name, S.file?.size, S.keep, W, H, S.voice, c.segs.map(g => [g.s, g.e, g.frames])]); };
+const sigNow = () => (ready() && S.src ? sigOf(cut()) : null);
+
+/** The video made before goes: its address, its file in the site's storage and its player. */
+function dropOut() {
+  if (!S.out) return;
+  const o = S.out;
+  S.out = null;
+  const v = $('#outVideo');
+  v.pause(); v.removeAttribute('src'); v.load();
+  $('#dl').removeAttribute('href');
+  $('#result').hidden = true;
+  URL.revokeObjectURL(o.url);
+  dropOutput(o.name);
 }
-
-function renderFormats() {
-  const img = S.thumbs[1] || S.thumbs[0];
-  $('#formats').replaceChildren(...FORMATS.map(f => {
-    const cv = el('canvas');
-    const b = el('button', { class: `fmt${S.fmt === f.id ? ' on' : ''}`, onclick: () => { S.fmt = f.id; renderFormats(); } },
-      el('div', { class: 'box' }, cv), el('span', { class: 'r' }, f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`), el('span', { class: 'u' }, f.use[S.ui]));
-    if (img) {
-      const { W, H } = outputSize(f, S.src.W, S.src.H, 200);
-      const k = 200 / Math.max(W, H); // drawn at 2x, shown at up to 100 px
-      drawStill(cv, img, Math.round(W * k) || 1, Math.round(H * k) || 1);
-    }
-    return b;
-  }));
-  document.querySelectorAll('#fit button').forEach(b => b.classList.toggle('on', b.dataset.fit === S.fit));
-  const f = fmtObj();
-  const { W, H } = outputSize(f, S.src.W, S.src.H, 400);
-  $('#panWrap').hidden = S.fit !== 'fill' || Math.abs(W / H - S.src.W / S.src.H) < 0.02;
-  $('#pan').value = S.pan;
-  if (img) drawStill($('#fmtPreview'), img, W, H);
-  const o = outputSize(f, S.src.W, S.src.H, 1080);
-  $('#fmtSize').textContent = `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${o.W}×${o.H}`;
-}
-
-// ------------------------------------------------------------------------------- 05 export
 
 function renderSummary() {
   const wait = !ready();
   $('#waitMake').hidden = !wait;
-  $('#make').disabled = wait || busy;
-  document.querySelectorAll('#res button').forEach(b => b.classList.toggle('on', +b.dataset.res === S.res));
+  const opts = S.src ? resOpts() : [];
+  if (opts.length && !opts.some(o => o.r === S.res)) S.res = opts[0].r;
+  $('#res').replaceChildren(...opts.map(o => el('button', { type: 'button', class: o.r === S.res ? 'on' : '', 'aria-pressed': String(o.r === S.res), onclick: () => setOpt({ res: o.r }) }, `${o.W}×${o.H}`)));
+  const now = S.src && outSize(S.res), r = now && ratioName(now.W, now.H);
+  $('#shape').textContent = t('shape', { r: r ? ` (${r})` : '' });
+  $('#make').hidden = true;
   if (wait) { $('#summary').replaceChildren(); return; }
   const c = cut();
   // nothing kept (no speech in that language): say so, instead of a video of nothing
-  if (!c.segs.length) { $('#make').disabled = true; $('#summary').replaceChildren(el('span', {}, t('err.empty'))); return; }
-  const f = fmtObj();
-  const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
+  if (!c.segs.length) { $('#summary').replaceChildren(el('span', {}, t('err.empty'))); return; }
   $('#summary').replaceChildren(
     el('span', {}, el('b', {}, t('summary', { a: mmss(S.src.duration), b: mmss(c.total) }))),
     el('span', {}, t('lang.' + S.keep)),
-    el('span', {}, `${f.id === 'orig' ? 'ORIG' : `${f.w}:${f.h}`} · ${W}×${H}`));
+    el('span', {}, `${now.W}×${now.H}`));
+  // after a video that failed, it is made again only when asked (or when the cut changes)
+  $('#make').hidden = busy || !!S.out || S.failed !== sigOf(c);
 }
 
-let busy = false;
+/** A change of size or voice option on the export step: the video made before is not this one. */
+function setOpt(o) {
+  Object.assign(S, o);
+  $('#voice').checked = S.voice;
+  exportUI();
+}
+
+/** The export step, after anything that can change what the video would be made from: a video that
+ *  isn't the cut as it is now is taken away (and one being made for it stopped), and the video of
+ *  the cut is made by itself. */
+let busy = false, job = null, soon = 0;
+function exportUI() {
+  const s = sigNow();
+  if (S.out && S.out.sig !== s) dropOut();
+  if (job && job.sig !== s) job.ac.abort();
+  if (S.step === 3) renderSummary();
+  clearTimeout(soon);
+  // a moment's wait, so that a quick change of size doesn't start a video only to stop it
+  if (S.step === 3 && s && !S.out && !busy && S.failed !== s && cut().segs.length) {
+    making(0);
+    soon = setTimeout(() => { if (S.step === 3 && !S.out && !busy && sigNow() === s) make(); else exportUI(); }, 350);
+  } else if (!busy) $('#progress').hidden = true;
+  navUI();
+}
+
+/** The bar under the options while the video is made. */
+function making(f, extra = '') {
+  $('#progress').hidden = false;
+  $('#pbar').style.width = pct(f);
+  $('#ptxt').textContent = `${t('making')} ${pct(f)} ${extra}`;
+}
+
 async function make() {
   if (busy) return;
-  if (!ready()) { renderSummary(); return; }
+  if (!ready()) { exportUI(); return; }
+  const c = cut();
+  if (!c.segs.length) { exportUI(); return; }
+  const s = sigOf(c);
+  if (S.out?.sig === s) return;
+  dropOut();
   busy = true;
+  const ac = new AbortController();
+  job = { sig: s, ac };
+  const stopped = () => Object.assign(new Error('stopped'), { code: 'abort' });
   editor?.free();
   stayAwake('make', true);
   $('#error').hidden = true;
-  $('#make').disabled = true;
-  $('#result').hidden = true;
-  const bar = $('#pbar'), txt = $('#ptxt');
-  $('#progress').hidden = false;
-  const show = (f, extra = '') => { bar.style.width = pct(f); txt.textContent = `${t('making')} ${pct(f)} ${extra}`; };
+  $('#make').hidden = true;
+  navUI();
+  making(0);
+  let name = null;
   try {
-    const c = cut();
-    if (!c.segs.length) throw Object.assign(new Error('nothing kept'), { code: 'empty' });
-    const f = fmtObj();
-    const { W, H } = outputSize(f, S.src.W, S.src.H, S.res);
+    const { W, H } = outSize(S.res);
     if (!(await canEncode(W, H))) throw Object.assign(new Error('encode'), { code: 'encode' });
-    show(0);
     // on a phone the speech model and then ffmpeg give their memory back before the video is encoded
     if (PHONE) await park();
-    const m4a = await masterAudio(S.file, c.segs, { voice: S.voice, onProgress: p => show(p * 0.08) });
+    const m4a = await masterAudio(S.file, c.segs, { voice: S.voice, onProgress: p => making(p * 0.08) });
     if (PHONE) ffmpegFree();
-    const { blob, name } = await render({
-      src: S.src, segs: c.segs, W, H, fps: S.fps, frame: frameOpt(), m4a,
-      onProgress: p => show(0.08 + p.f * 0.92, '· ' + t('eta', { s: human(p.eta) })),
+    if (ac.signal.aborted) throw stopped();
+    const r = await render({
+      src: S.src, segs: c.segs, W, H, fps: S.fps, frame: FRAME, m4a, signal: ac.signal,
+      onProgress: p => making(0.08 + p.f * 0.92, '· ' + t('eta', { s: human(p.eta) })),
     });
-    show(1);
-    if (S.out) URL.revokeObjectURL(S.out);
-    S.out = URL.createObjectURL(blob);
+    name = r.name;
+    // the cut (or the size) changed while it was made: this video is not the one wanted any more
+    if (ac.signal.aborted || sigNow() !== s) { dropOutput(name); throw stopped(); }
     tidyOutputs(name);
-    const base = S.file.name.replace(/\.[^.]+$/, '');
-    $('#outVideo').src = S.out;
-    $('#dl').href = S.out;
-    $('#dl').download = `${base}_${S.keep.toUpperCase()}_${f.id}.mp4`;
+    making(1);
+    const url = URL.createObjectURL(r.blob);
+    S.out = { sig: s, url, name, file: `${S.file.name.replace(/\.[^.]+$/, '')}_${S.keep.toUpperCase()}.mp4` };
+    S.failed = null;
+    $('#outVideo').src = url;
+    $('#dl').href = url;
+    $('#dl').download = S.out.file;
     $('#result').hidden = false;
-    $('#progress').hidden = true;
-    // the download is the next thing to press now
-    const mk = $('#make');
-    mk.classList.remove('primary', 'big');
-    mk.dataset.t = 'remake'; mk.textContent = t('remake');
-    $('#result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (S.step === 3) $('#result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } catch (e) {
-    fail(e, 'render');
-    $('#progress').hidden = true;
+    if (e?.code !== 'abort') { S.failed = s; fail(e, 'render'); }
   } finally {
     busy = false;
+    job = null;
     stayAwake('make', false);
-    $('#make').disabled = false;
+    $('#progress').hidden = true;
+    // and the video of the cut as it is now, if that is another one
+    exportUI();
   }
 }
 
@@ -1119,7 +1263,6 @@ function wire() {
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); onFile(e.dataTransfer.files[0]); });
-  $('#langsNext').addEventListener('click', confirmLangs);
   // the doubts: a click (or Enter) on red text opens the pop-up above it
   const live = $('#live');
   const pick = e => { const d = e.target.closest('.doubt'); if (d?._rec) { e.preventDefault(); popRec === d._rec ? closePop() : openPop(d._rec); } };
@@ -1128,28 +1271,26 @@ function wire() {
   document.addEventListener('pointerdown', e => { if (popRec && !e.target.closest('#pop, .doubt')) closePop(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && popRec) closePop(); });
   addEventListener('resize', () => { if (popRec) placePop(popRec.el); });
-  $('#textNext').addEventListener('click', () => go(3));
-  document.querySelectorAll('#fit button').forEach(b => b.addEventListener('click', () => { S.fit = b.dataset.fit; renderFormats(); }));
-  $('#pan').addEventListener('input', e => {
-    S.pan = +e.target.value;
-    const img = S.thumbs[1] || S.thumbs[0];
-    const { W, H } = outputSize(fmtObj(), S.src.W, S.src.H, 400);
-    if (img) drawStill($('#fmtPreview'), img, W, H);
-  });
-  $('#pan').addEventListener('change', renderFormats);
-  $('#fmtNext').addEventListener('click', () => go(4));
-  document.querySelectorAll('#res button').forEach(b => b.addEventListener('click', () => { S.res = +b.dataset.res; renderSummary(); }));
-  $('#voice').addEventListener('change', e => { S.voice = e.target.checked; });
+  $('#voice').addEventListener('change', e => setOpt({ voice: e.target.checked }));
   $('#make').addEventListener('click', make);
-  $('#again').addEventListener('click', () => location.reload());
+  $('#again').addEventListener('click', () => { leaving = true; location.reload(); });
+  // the bar at the bottom
+  $('#navBack').addEventListener('click', () => back());
+  $('#navNext').addEventListener('click', () => { const nx = nextStep(); if (nx.ok) nx.run(); });
+  // the brand goes to the first step, keeping the video (it used to reload the page, losing it)
+  $('.brand').addEventListener('click', e => { if (S.file) { e.preventDefault(); go(0); } });
 }
 
 // the word review shows the text, with its own title, above the editor
 if (WORDS) { $('#live').hidden = false; $('#reviewQ').dataset.t = 'textQ'; }
+progress = createProgress({
+  S, t: (k, o) => t(k, o), phone: PHONE, mb: () => MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'], ready, back, done: readyNow,
+  error: () => ($('#error').hidden ? '' : $('#error').firstChild?.textContent || $('#error').textContent),
+});
 wire();
+history.replaceState({ scr: 0, n: 0 }, '');
 applyTexts();
-go(0);
-$('#phoneHint').hidden = !PHONE;
+go(0, false);
 tidyOutputs(null); // videos made in an earlier visit
 S.audioKept = self.caches?.delete(AUDIO_COPY).catch(() => {}) || null; // and the audio of an earlier visit
 // the speech model is bigger on WebGPU, which is only used when the GPU has fp16
