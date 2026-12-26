@@ -108,9 +108,10 @@ closed or reloaded.
    **Nothing else is asked.** The cut is placed as soon as the voices are confirmed, and the review
    opens on it: Media decides every piece itself and leans towards keeping. Every piece that isn't
    the interpreter's stays: the preacher's in any language, a piece where no voice is clear, a third
-   voice (someone praying from the floor), and a stretch where both are heard at once, since better
-   a few words of the interpreter than a word of the preacher lost. On the language fallback the cut
-   is placed once the languages are known, and the kept language is then transcribed, window by
+   voice (someone praying from the floor, when it has a tenth of the speech or more), and a stretch
+   where both are heard at once, since better a few words of the interpreter than a word of the
+   preacher lost. On the language fallback the cut is placed once the languages are known, and the
+   kept language is then transcribed, window by
    window, only to write its words on the timeline: the transcript never moves the cut, it waits
    while the MP4 is made, and it doesn't keep the screen on. Whisper can go round in a loop on a
    window (the same two words over and over to the window's end, seen on a phone): such a window is
@@ -152,9 +153,11 @@ closed or reloaded.
    speech left in from 16.8 s to 10.5 s, against the same cut by person with the speech found by
    its energy alone and no second pass over the voices (below). With a little noise added to the audio, four
    times, the score that weighs a second of the preacher lost as three of the interpreter kept went
-   from 25.6 to 19.7 on average. The 46 s sermon is the hardest: the two voices are closer than in
-   the others, the preacher switches from Portuguese to English for three lines (*won't you come /
-   come like you've promised / pour out Your Spirit*) and back, the interpreter, caught by
+   from 25.6 to 19.5 on average, and in eight such runs who is who never turned around (it did once
+   while a small group of prints could be a third voice, below). The 46 s sermon is the hardest:
+   the two voices are closer than in the others, the preacher switches from Portuguese to English
+   for three lines (*won't you come / come like you've promised / pour out Your Spirit*) and back,
+   the interpreter, caught by
    surprise, doesn't translate the first, and twice the two speak at once. All of the preacher's
    English stays, and two quiet lines that were cut before (*Só que a gente*, *Depois do quê?*) stay
    too; 0.3 s of his speech is cut, and 3.7 s of the interpreter's is left in, mostly at the edges
@@ -164,15 +167,22 @@ closed or reloaded.
    **Voices.** Media tells the voices apart by how they sound, not by what they say (WeSpeaker, a
    6.7 MB voice model): the speech is cut into stretches of about 0.8 s, each gets a voice print
    (256 numbers that describe the voice, whatever the language), and the prints are grouped into
-   voices. So a preacher who switches language is still one voice. The speech is found by the
-   energy of the sound and by Silero VAD (a 1.2 MB speech detector, about 0.1 s a minute), which
-   hears the quiet lines the energy misses; a quiet line is cut only when its print is clearly the
-   interpreter's. Where a piece holds two voices with no pause between them (the interpreter starts
-   as the preacher ends) it is split where the voice changes: each point is heard with a window
-   before it and one after it (0.1 s apart, then 0.05 s), and the split stays only when the two
-   windows clearly differ and each part, heard whole, is clearly one of the voices (parts of 0.6 s
-   or more). Then each stretch of speech where the voices mix (two voices, or a piece no voice is
-   clear for) is heard again frame by frame: a print of 0.8 s every 0.2 s, and the voice of each
+   voices. So a preacher who switches language is still one voice. A third group is a voice of its
+   own only with a tenth of the speech or more: on the test sermons the smaller ones were the two
+   voices at once, or one of them in another register (the 46 s sermon's English lines), never a
+   third person, and kept as a voice they left the interpreter in (on the 94 s sermon, in the app,
+   the line *This is what Joel is prophesying*) and once turned who is who around; their prints go
+   to the nearest voice. The speech is found by the energy of the sound and by Silero VAD (a 1.2 MB
+   speech detector, about 0.1 s a minute), which hears the quiet lines the energy misses; a quiet
+   line is cut only when its print is clearly the interpreter's, or, when only the interpreter's
+   speech runs into it with no pause (the soft end of what they said), when its print is theirs as
+   any other piece's is. Where a piece holds two voices with no pause between them (the
+   interpreter starts as the preacher ends) it is split where the voice changes: each point is
+   heard with a window before it and one after it (0.1 s apart, then 0.05 s), and the split stays
+   only when the two windows clearly differ and each part, heard whole, is clearly one of the voices
+   (parts of 0.6 s or more). Then each stretch of speech where the voices mix (two voices, a piece
+   no voice is clear for, or one that is its voice only by a little: a piece that holds both prints
+   as the louder one) is heard again frame by frame: a print of 0.8 s every 0.2 s, and the voice of each
    frame chosen so that all the frames fit their prints best, with a small cost for each change of
    voice; a piece is split where the frames' voice changes (parts of 0.4 s or more). This pass found
    most of what the first one missed where the two speak at once. It takes five prints a second

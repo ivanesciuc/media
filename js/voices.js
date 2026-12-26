@@ -26,6 +26,9 @@ export const V = {
   STOP: 0.10,    // two groups of segments are one voice while their mean similarity is at least this
   MAXC: 400,     // segments grouped one by one; the others join the nearest voice
   CLEAR: 0.08,   // a voice is clear when its similarity beats the next voice's by this much
+  THIRD: 0.1,    // a third group is a voice of its own only with this share of the speech; a smaller
+                 // one is both voices at once, or one of them in another register (on the test
+                 // sermons, never a third person): its segments go to the nearest voice
   WIN: 0.8,      // each side's window when a change is placed
   CONTRAST: 0.7, // a change is kept when its two windows differ by this much (both margins together)
   PARTM: 0.15,   // ... and each part it makes, heard whole, is its voice by this much
@@ -49,6 +52,8 @@ export const V = {
   RTOL: 0,       // ... while that side's voice is heard: its margin over the other at least -RTOL
   // relabel: each stretch of speech where the voices mix, heard again frame by frame
   LGAP: 0.25,    // pieces with less than this between them are one stretch (s)
+  LNEAR: 0.16,   // a stretch mixes also when a piece in it is its voice by less than this: a piece that
+                 // holds both voices with no pause between them prints as the louder one, by a little
   LHOP: 0.2,     // a frame every this many seconds ...
   LWIN: 0.8,     // ... each a print this long, centred on it (s; shorter at a stretch's edges ...
   LMIN: 0.4,     // ... but never shorter than this; a stretch shorter than this is left as it is)
@@ -59,7 +64,9 @@ export const V = {
   LTAU: 0.1,     // the cost of a change of voice from one frame to the next (in similarity)
   LPART: 0.4,    // a piece is split where the frames' voice changes, into parts of at least this (s)
   QUIET: 0.16,   // a quiet piece (heard by Silero only) is cut only when its print is nearer the
-                 // interpreter than the main speaker by this much (its print is less sure)
+                 // interpreter than the main speaker by this much (its print is less sure); but one
+                 // that only the interpreter's speech runs into, with no pause (the soft end or start
+                 // of it), by CLEAR, as any other piece
 };
 
 const dot = (a, b) => { let q = 0; for (let k = 0; k < a.length; k++) q += a[k] * b[k]; return q; };
@@ -111,7 +118,8 @@ function best2(sc) {
 /**
  * Who speaks when. `printer(spans)` resolves to one unit voice print (Float32Array) per [s, e].
  * Returns the pieces (split where the voice changes: such parts have `split`, and `join` when they
- * start where the part before ends), and for each piece `{ sims, v }`: its similarity to each voice
+ * start where the part before ends; a quiet one has `by`, the voice of the speech that runs into
+ * it with no pause, when that is one voice), and for each piece `{ sims, v }`: its similarity to each voice
  * and its voice (-1: none, under MIN or no clear voice); `voices` (`{ c, dur }`: the mean print
  * and the speech time of each); and `reach` (edgeReach). `onProgress(f)` gets 0..1.
  */
@@ -131,6 +139,10 @@ export async function findVoices(pieces, printer, onProgress, opt = {}) {
   let voices = groups.map(g => ({ c: mean(g.map(i => P[i]), g.map(dur)), dur: g.reduce((a, i) => a + dur(i), 0) }))
     .filter(v => v.dur >= 2).sort((a, b) => b.dur - a.dur);
   if (!voices.length) return null;
+  // a third voice needs a share of the speech (THIRD): a small group kept as a voice made the
+  // interpreter's pieces near it unclear (so kept), and once turned who is who around
+  const heard = voices.reduce((a, v) => a + v.dur, 0);
+  voices = voices.filter((v, k) => k < 2 || v.dur >= V.THIRD * heard);
   // every segment to its nearest voice, then each voice's print again from all of its segments
   const near = P.map(u => best2(sims(u, voices)));
   voices = voices.map((v, k) => {
@@ -199,12 +211,20 @@ export async function findVoices(pieces, printer, onProgress, opt = {}) {
   try { reach = await edgeReach(rl.pieces, rl.info, voices, printer, f => onProgress?.(0.85 + 0.15 * f)); } catch (e) {
     if (e?.cancelled != null) throw e;
   }
+  // a quiet piece is most often the soft end or start of the speech it touches: `by`, the voice of
+  // the pieces that run into it with no pause, when that is one voice (isInterp)
+  rl.pieces.forEach((p, i) => {
+    if (!p.quiet) return;
+    const by = new Set([i - 1, i + 1].filter(j => rl.pieces[j] && !rl.pieces[j].quiet && rl.info[j].v >= 0
+      && Math.max(rl.pieces[j].s - p.e, p.s - rl.pieces[j].e) < V.HAND).map(j => rl.info[j].v));
+    if (by.size === 1) p.by = [...by][0];
+  });
   return { pieces: rl.pieces, info: rl.info, voices, check, segments: segs.length, reach };
 }
 
 /**
- * Each stretch of speech where the voices mix (pieces of more than one voice, or one no voice is
- * clear for), heard again frame by frame: a print of LWIN s every LHOP s, and the voices of the
+ * Each stretch of speech where the voices mix (pieces of more than one voice, one no voice is clear
+ * for, or one that is its voice by less than LNEAR), heard again frame by frame: a print of LWIN s every LHOP s, and the voices of the
  * frames chosen together (Viterbi) to fit the prints best, each change of voice from one frame to the
  * next costing LTAU. A piece in which the frames' voice changes is split there (parts of LPART s or
  * more); each part's voice is the one its frames are nearest to on average, when that is clear by
@@ -215,9 +235,10 @@ export async function relabel(pieces, info, voices, printer, onProgress, opt = {
   const C = voices.map(v => v.c), K = C.length;
   const runs = [];
   pieces.forEach((p, i) => { const l = runs.at(-1); if (l && p.s - l.e < V.LGAP) { l.e = Math.max(l.e, p.e); l.idx.push(i); } else runs.push({ s: p.s, e: p.e, idx: [i] }); });
+  const near = i => { if (!info[i].sims) return false; const { s1, s2 } = best2(info[i].sims); return s1 - s2 < V.LNEAR; };
   const mixed = run => {
     const vs = new Set(run.idx.map(i => info[i].v));
-    return K >= 2 && run.e - run.s >= V.LMIN && (vs.size > 1 || vs.has(-1));
+    return K >= 2 && run.e - run.s >= V.LMIN && (vs.size > 1 || vs.has(-1) || run.idx.some(near));
   };
   // at most `frames` frames in all (opt.frames, else V.LMAXF): they go to the stretches that need
   // them most (the most of their time no voice is clear for, then the most changes of voice a
@@ -542,8 +563,9 @@ export function findRoles(pieces, vo) {
  * The cut by person: which pieces stay before bridge() (analyze.js). Everything but the
  * interpreter: the main speaker in any language, a piece no voice is clear for, a third voice (better
  * a few words too many than one of the speaker's lost); a quiet piece (segment.js) goes only when
- * its print is clearly nearer the interpreter (V.QUIET). `roles` as findRoles() returns them (main
- * and interp may have been swapped by the user).
+ * its print is clearly nearer the interpreter (V.QUIET), or nearer by V.CLEAR when only the
+ * interpreter's speech runs into it (`by`). `roles` as findRoles() returns them (main and interp may
+ * have been swapped by the user).
  */
 export function personKeep(pieces, vo, roles) {
   return pieces.map((p, i) => !isInterp(p, vo.info[i], roles));
@@ -552,7 +574,7 @@ export function personKeep(pieces, vo, roles) {
 /** Whether the cut by person takes piece p (with its voice info x) for the interpreter's. */
 export function isInterp(p, x, roles) {
   if (!roles || !x) return false;
-  if (p?.quiet) return !!(x.sims && x.sims[roles.interp] - x.sims[roles.main] >= V.QUIET);
+  if (p?.quiet) return !!(x.sims && x.sims[roles.interp] - x.sims[roles.main] >= (p.by === roles.interp ? V.CLEAR : V.QUIET));
   return x.v === roles.interp;
 }
 
