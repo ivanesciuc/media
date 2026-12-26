@@ -1,6 +1,6 @@
 // ffmpeg.wasm: reads the user's file in place (WORKERFS, no copy), pulls the 16 kHz audio for
-// Whisper (and a 24 kHz copy for the preview's sound), and masters the cut audio (voice cleanup,
-// -14 LUFS, AAC) for the final file.
+// Whisper (and a 24 kHz copy for the preview's sound, with the voice cleaned up as in the final
+// file), and masters the cut audio (voice cleanup, -14 LUFS, AAC) for the final file.
 import { FFmpeg } from '../vendor/ffmpeg/index.js';
 
 const CORE = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm/';
@@ -72,14 +72,27 @@ export async function mount(file) {
   return mounted.path;
 }
 
+export const VOICE = 'highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-3,equalizer=f=3200:t=q:w=1.0:g=3,'
+  + 'highshelf=f=8000:g=1.5,agate=threshold=0.025:ratio=1.8:range=0.5:attack=5:release=220:knee=4';
+/** The sound as the final file has it before the cut: 48 kHz stereo (as masterAudio decodes it). */
+const AS48 = 'aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo';
+/** The preview copy is 6 dB down: the voice chain can lift a peak over full scale, and the
+ *  preview levels it to -14 LUFS anyway (PREVIEW_SCALE). */
+export const PREVIEW_SCALE = 0.5;
+
 let pcm24 = null;
-/** Mono 16 kHz float audio of the whole file (what Whisper listens to). The same run makes a mono
- *  24 kHz 16-bit copy for the preview's sound (2.9 MB a minute), which previewAudio() hands over. */
-export async function audio16k(file, onTime) {
+/** Mono 16 kHz float audio of the whole file (what Whisper listens to, and what the voices are told
+ *  apart on: raw, as they were tuned). The same run makes a mono 24 kHz 16-bit copy for the
+ *  preview's sound (2.9 MB a minute), which previewAudio() hands over: with the voice chain
+ *  (`voice`), run at 48 kHz on the same signal as in the final file, so the preview sounds as it
+ *  will. (On the two channels' mix: for a phone's recording that is the same, and a stereo gate
+ *  costs ffmpeg three times as much.) */
+export async function audio16k(file, onTime, { voice = true } = {}) {
   const path = await mount(file);
   pcm24 = null;
+  const pre = `${AS48},pan=mono|c0=0.5*c0+0.5*c1,${voice ? VOICE + ',' : ''}volume=${PREVIEW_SCALE},aresample=24000`;
   await run(['-hide_banner', '-i', path, '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 'f32le', '/a16.raw',
-    '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '24000', '-f', 's16le', '/a24.raw'], onTime);
+    '-vn', '-map', '0:a:0', '-af', pre, '-f', 's16le', '/a24.raw'], onTime);
   const p = await ff.readFile('/a24.raw');
   await ff.deleteFile('/a24.raw');
   pcm24 = { rate: 24000, data: p.byteOffset % 2 ? new Int16Array(p.slice().buffer) : new Int16Array(p.buffer, p.byteOffset, p.byteLength >> 1) };
@@ -95,13 +108,11 @@ export function previewAudio() {
   return p;
 }
 
-export const VOICE = 'highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-3,equalizer=f=3200:t=q:w=1.0:g=3,'
-  + 'highshelf=f=8000:g=1.5,agate=threshold=0.025:ratio=1.8:range=0.5:attack=5:release=220:knee=4';
-
 /**
- * The output soundtrack: every kept segment cut sample-exact (to match the frame-aligned video),
- * 12 ms fades at each join so cuts don't click, the voice chain, then two-pass loudnorm to -14 LUFS
- * and AAC 192k. `segs` = [{s, e, qa?, qb?}] in source seconds; a segment's sound starts at qa and
+ * The output soundtrack: the voice chain over the source (so a stretch sounds as it did around it),
+ * every kept segment cut sample-exact (to match the frame-aligned video), 12 ms fades at each join
+ * so cuts don't click, then two-pass loudnorm to -14 LUFS and AAC 192k. The preview (editor.js)
+ * does the same, in the same order: cleaned, cut and faded, levelled. `segs` = [{s, e, qa?, qb?}] in source seconds; a segment's sound starts at qa and
  * ends at qb when those are set (the other voice's short sound at an edge, quietEdges). Returns the
  * .m4a bytes.
  * The cut parts are 16-bit WAV, read in place through the concat demuxer: an hour of kept speech
@@ -118,7 +129,8 @@ export async function masterAudio(file, segs, { voice = true, lufs = -14, onProg
     const batch = segs.slice(i, i + B);
     const t0 = Math.max(0, batch[0].s - 1);
     const t1 = batch.at(-1).e + 1;
-    const g = [`[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,asplit=${batch.length}${batch.map((_, j) => `[i${j}]`).join('')}`];
+    // (the second before the first stretch warms the voice chain up)
+    const g = [`[0:a]${AS48},${voice ? VOICE + ',' : ''}asplit=${batch.length}${batch.map((_, j) => `[i${j}]`).join('')}`];
     batch.forEach((sg, j) => {
       const a = sg.s - t0, d = sg.e - sg.s;
       const f = Math.min(0.012, d / 4);
@@ -140,18 +152,17 @@ export async function masterAudio(file, segs, { voice = true, lufs = -14, onProg
     await ff.writeFile('/parts.txt', parts.map(p => `file '${p}'`).join('\n'));
     input = ['-f', 'concat', '-safe', '0', '-i', '/parts.txt'];
   }
-  const chain = voice ? VOICE + ',' : '';
   const base = `loudnorm=I=${lufs}:TP=-2:LRA=11`;
-  const log = await run(['-hide_banner', '-nostats', ...input, '-af', `${chain}${base}:print_format=json`, '-f', 'null', '-'],
+  const log = await run(['-hide_banner', '-nostats', ...input, '-af', `${base}:print_format=json`, '-f', 'null', '-'],
     t => onProgress?.(0.5 + 0.25 * Math.min(1, t / total)));
   let ln = base;
   try {
     const j = JSON.parse(log.slice(log.lastIndexOf('{'), log.lastIndexOf('}') + 1));
     ln = `${base}:measured_I=${j.input_i}:measured_TP=${j.input_tp}:measured_LRA=${j.input_lra}:measured_thresh=${j.input_thresh}:offset=${j.target_offset}:linear=true`;
   } catch (e) { /* fall back to one-pass loudnorm */ }
-  // the WAV parts read back as two channels with no layout; without the voice chain in between,
-  // ffmpeg.wasm then can't settle a layout with the AAC encoder and the export failed: aformat says it
-  await run(['-hide_banner', ...input, '-af', `${chain}${ln},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo`,
+  // the WAV parts read back as two channels with no layout: ffmpeg.wasm then can't settle a layout
+  // with the AAC encoder (the export failed without the voice chain here): aformat says it
+  await run(['-hide_banner', ...input, '-af', `${ln},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo`,
     '-c:a', 'aac', '-b:a', '192k', '/master.m4a'],
     t => onProgress?.(0.75 + 0.25 * Math.min(1, t / total)));
   const out = await ff.readFile('/master.m4a');

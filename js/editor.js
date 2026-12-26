@@ -15,6 +15,7 @@
 // The timeline is drawn on canvases, so an hour-long sermon is as light as a minute; only the edge
 // handles near the view are elements. The page gives the data through `api` (see app.js) and gets
 // the user's edits back as {keep, s, e} stretches (applyEdits in analyze.js) and {split} points.
+import { undoVoice } from './level.js';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const mmss = (t, tenths = true) => {
@@ -691,16 +692,20 @@ export function createEditor(api) {
   // ---------------------------------------------------------------- the preview of the cut
 
   // The preview plays the kept stretches one after the other, joined as the video that is made joins
-  // them. Its sound leads: a 24 kHz copy of the audio (ffmpeg makes it with Whisper's, see app.js)
-  // played through Web Audio, each stretch starting on the very sample where the one before ends,
-  // with 5 ms fades so the joins don't click. Nothing is reached by seeking, so nothing is heard
-  // twice, stretched or late, whatever the phone. The picture follows the sound: two muted videos
+  // them, and sounds as it will. Its sound leads: a 24 kHz copy of the audio with the voice cleaned
+  // up as in the final file (ffmpeg makes it with Whisper's, see ffmpeg.js) played through Web Audio,
+  // the same frame-aligned stretches as the file (api.cut), each starting on the very sample where
+  // the one before ends, with the file's 12 ms fades at the joins; then the file's level, -14 LUFS,
+  // measured on the cut as it is now (level.js), and a limiter so that nothing clips. With the
+  // clean-up off, its tone is undone again (undoVoice). Nothing is reached by seeking, so nothing is
+  // heard twice, stretched or late, whatever the phone. The picture follows the sound: two muted videos
   // take turns, the one off screen waiting, paused, at the start of the next stretch, so a join is a
   // switch (an iPhone takes up to half a second to seek). A picture that drifts is nudged back by its
   // speed, or by a seek when it is far off, and it never plays on into a part that is cut.
   // Where Web Audio can't be used (an iPhone before iOS 16.4, where it is silent with the ringer
-  // off, or no copy of the audio), one video plays with its own sound and seeks at each join: it may
-  // stop for a moment there, but plays nothing twice.
+  // off, or no copy of the audio), or its clock doesn't run, one video plays with its own sound (not
+  // cleaned up nor levelled) and seeks at each join: it may stop for a moment there, but plays
+  // nothing twice.
   const preview = (() => {
     const A0 = $('cutVideo'), btn = $('cutPlay'), bar = $('cutSeek');
     const B0 = A0.cloneNode();
@@ -735,8 +740,22 @@ export function createEditor(api) {
     // ---- the sound
 
     const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const LOOK = 1, CH = 1, FADE = 0.005; // scheduled up to LOOK s ahead, in buffers of CH s
-    let ac = null, out = null, ses = null, began = 0;
+    const LOOK = 1, CH = 1, FADE = 0.012; // scheduled up to LOOK s ahead, in buffers of CH s; the file's fades
+    const TARGET = -14, MOST = 10 ** (36 / 20); // the file's loudness (LUFS), and the most the level lifts
+    // The limiter: a compressor, 20:1 above -4.5 dB with no knee. As the Web Audio spec has it, a
+    // compressor lifts everything by a makeup gain, (1 / its gain at full scale)^0.6, here 2.6 dB:
+    // the level is lowered as much before it, so that it holds at -1.9 dB as loudnorm at -2.
+    const LIM = { threshold: -4.5, knee: 0, ratio: 20, attack: 0.002, release: 0.15 };
+    const MAKEUP = 10 ** ((-0.6 * LIM.threshold * (1 - 1 / LIM.ratio)) / 20);
+    // ac: the context (false: Web Audio is not used), out: the level, then (with the clean-up off)
+    // its tone undone, then the limiter
+    let ac = null, out = null, undo = null, lim = null, ses = null, began = 0, gain = null, rest = 0, froze = 0;
+    let wd = { ct: -1, at: 0, kick: 0 };
+    window.__pvAudio = () => ({ ac, end: lim, ses, P, mode: () => mode, gain: () => gain, undo: !!undo }); // for tests: what the preview sounds like
+    /** Asks the context to run. Always, whatever it says: Safari can say 'running' for a context
+     *  whose clock stands still (right after suspend(), as the samples on the second step found), and
+     *  an iPhone's can be 'interrupted' (a call, Siri). */
+    const wake = () => { try { ac?.resume().catch(() => {}); } catch (e) { /* closed */ } };
     /** Web Audio, started from the tap on play (a browser lets it start only from a tap). False where
      *  it can't be used. */
     function sound(pcm) {
@@ -747,29 +766,113 @@ export function createEditor(api) {
           if (!AC || (IOS && !navigator.audioSession)) { ac = false; return false; }
           // plays with the ringer switch off, as a video does
           try { navigator.audioSession.type = 'playback'; } catch (e) { /* no Audio Session API */ }
-          ac = new AC();
+          const me = ac = new AC();
           out = ac.createGain();
-          out.connect(ac.destination);
+          lim = ac.createDynamicsCompressor();
+          for (const k in LIM) lim[k].value = LIM[k];
+          lim.connect(ac.destination);
+          undo = null;
+          route(true);
+          gain = null;
+          level(false);
           ac.addEventListener('statechange', () => {
-            if (!on || mode !== 'wa' || !ses || !ac) return;
-            if (ac.state === 'running') arm(ses);
-            else if (ses.armed) stop(); // taken away (a call, the lock screen, another app): the preview stops
+            if (ac !== me || !on || mode !== 'wa' || !ses) return;
+            if (me.state === 'running') arm(ses);
+            // taken away (a call, Siri, another app): the preview stops
+            else if (me.state === 'interrupted') stop();
+            // its own suspend() after a pause, landing after a new play: on again
+            else wake();
           });
-          window.__pvAudio = () => ({ ac, end: out, ses, P }); // for tests: what the preview sounds like
         }
-        if (ac.state !== 'running') ac.resume().catch(() => {});
+        clearTimeout(rest);
+        wake();
+        route();
         // a sound of nothing, started in the tap itself: some iPhones only then let the audio out
         const b = ac.createBufferSource();
         b.buffer = ac.createBuffer(1, 1, ac.sampleRate);
         b.connect(out);
         b.start();
+        wd = { ct: ac.currentTime, at: performance.now(), kick: performance.now() };
         return true;
       } catch (e) { ac = false; return false; }
     }
+    /** The way out of the level: straight to the limiter, or (the clean-up off) through the voice
+     *  chain's tone undone (its exact inverse; the 90 Hz high-pass and the gate stay). */
+    function route(first) {
+      if (!ac) return;
+      const off = api.voice?.() === false && typeof ac.createIIRFilter === 'function';
+      if (!first && off === !!undo) return;
+      try { out.disconnect(); } catch (e) { /* not connected */ }
+      if (undo) for (const f of undo) try { f.disconnect(); } catch (e) { /* gone */ }
+      undo = off ? undoVoice(ac.sampleRate).map(([b0, b1, b2, a0, a1, a2]) => ac.createIIRFilter([b0, b1, b2], [a0, a1, a2])) : null;
+      [out, ...(undo || []), lim].reduce((a, b) => { a.connect(b); return b; });
+    }
+    /** The level: the gain that brings the cut as it is now to the file's -14 LUFS (api.loudness:
+     *  null while the copy is still being measured, when the last one stays). */
+    function level(smooth) {
+      const L = P.length ? api.loudness?.(P) : null;
+      if (L != null && Number.isFinite(L)) gain = Math.min(MOST, 10 ** ((TARGET - L) / 20));
+      if (!ac || !out) return;
+      // (until it is measured: the copy's own level, which is 6 dB down)
+      const v = (gain ?? 2) / MAKEUP;
+      try {
+        if (smooth) out.gain.setTargetAtTime(v, ac.currentTime, 0.05);
+        else { out.gain.cancelScheduledValues(0); out.gain.value = v; }
+      } catch (e) { /* closed */ }
+    }
+    /** While it plays: a clock that stands still is asked to run again, and after 1.5 s the video's
+     *  own sound takes over (so a tap on play is always heard). False then. */
+    function ticking() {
+      const now = performance.now(), ct = ac.currentTime;
+      if (ct !== wd.ct) { wd.ct = ct; wd.at = now; return true; }
+      if (now - wd.at > 250 && now - wd.kick > 250) { wd.kick = now; wake(); window.__pvLog?.push({ kick: ct, state: ac.state }); }
+      if (now - wd.at < 1500) return true;
+      fallback();
+      return false;
+    }
+    /** Web Audio given up for this play: the video's sound from where the preview is. The next tap
+     *  makes a new context; after a second one stood still, the video's sound for good. */
+    function fallback() {
+      window.__pvLog?.push({ fallback: ac.state, T });
+      quiet();
+      const old = ac;
+      ac = ++froze >= 2 ? false : null;
+      out = undo = lim = null;
+      try { old.close().catch(() => {}); } catch (e) { /* closed */ }
+      mode = 'el';
+      // (the one on screen goes on from where it is: a pause now would stop the preview)
+      idle.pause();
+      for (const el of els) { speed(el, 1); el._go = null; el._rate = null; }
+      const p = at(T);
+      k = p.i;
+      act.muted = false;
+      playFrom(act, p.t, true);
+    }
     const frames = (g, R) => Math.max(1, Math.round((g.e - g.s) * R));
+    /** How the 24 kHz copy is read between its samples: a 16-tap windowed sinc (Kaiser), flat to
+     *  8 kHz (1.3 dB down at 10 kHz, where a cubic loses 3.3) and with the images above 12 kHz
+     *  24 dB down or more (a cubic leaves them 8 dB down: a hiss on the s's the file hasn't got).
+     *  PH phases, each summing to one. */
+    const TAPS = 16, PH = 1024;
+    const KERN = (() => {
+      const i0 = v => { let sum = 1, t = 1; for (let k = 1; k < 32; k++) { t *= (v / (2 * k)) ** 2; sum += t; } return sum; };
+      const fc = 0.47, beta = 6, half = TAPS / 2, k = new Float32Array(PH * TAPS);
+      for (let p = 0; p < PH; p++) {
+        let sum = 0;
+        for (let j = 0; j < TAPS; j++) {
+          const t = p / PH - (j - half + 1), v = 2 * fc * t;
+          const w = (v === 0 ? 1 : Math.sin(Math.PI * v) / (Math.PI * v)) * (Math.abs(t) < half ? i0(beta * Math.sqrt(1 - (t / half) ** 2)) / i0(beta) : 0);
+          k[p * TAPS + j] = w;
+          sum += w;
+        }
+        for (let j = 0; j < TAPS; j++) k[p * TAPS + j] /= sum;
+      }
+      return k;
+    })();
     /** Frames [f0, f1) of stretch g (M frames at the context's rate R), from the 24 kHz copy, with the
-     *  fades at its two ends (or at its qa and qb, silent outside them). The copy is read between its samples (Catmull-Rom) when R is another
-     *  rate: resampled here, each buffer starts on a frame of its own and the next one carries on. */
+     *  fades at its two ends (or at its qa and qb, silent outside them). The copy is read between its
+     *  samples through KERN: resampled here, each buffer starts on a frame of its own and the next one
+     *  carries on. */
     function chunk(pcm, g, M, f0, f1, R) {
       const buf = ac.createBuffer(1, f1 - f0, R), x = buf.getChannelData(0), D = pcm.data, L = D.length - 1;
       const a = g.s * pcm.rate, step = ((g.e - g.s) * pcm.rate) / M, F = Math.max(1, Math.min(Math.round(FADE * R), M >> 2));
@@ -779,9 +882,13 @@ export function createEditor(api) {
       const y = i => (i >= 0 && i <= L ? D[i] : 0);
       for (let f = f0; f < f1; f++) {
         if (f < fa || f >= fb) { x[f - f0] = 0; continue; }
-        const p = a + f * step, i = Math.floor(p), u = p - i;
-        const y0 = y(i - 1), y1 = y(i), y2 = y(i + 1), y3 = y(i + 2);
-        let s = y1 + 0.5 * u * (y2 - y0 + u * (2 * y0 - 5 * y1 + 4 * y2 - y3 + u * (3 * (y1 - y2) + y3 - y0)));
+        const p = a + f * step;
+        let b = Math.floor(p), q = Math.round((p - b) * PH), s = 0;
+        if (q === PH) { q = 0; b++; }
+        b -= TAPS / 2 - 1;
+        q *= TAPS;
+        if (b >= 0 && b + TAPS <= L) for (let j = 0; j < TAPS; j++) s += D[b + j] * KERN[q + j];
+        else for (let j = 0; j < TAPS; j++) s += y(b + j) * KERN[q + j];
         if (f < fa + F) s *= (f - fa + 0.5) / F;
         if (f >= fb - F) s *= (fb - f - 0.5) / F;
         x[f - f0] = s / 32768;
@@ -791,6 +898,7 @@ export function createEditor(api) {
     /** The sound from preview time t: a new run, on its own gain (faded in, and out when it ends). */
     function begin(t) {
       quiet();
+      level(false);
       const p = at(t);
       ses = { g: ac.createGain(), items: [], src: p.t, out: t, j: p.i, pcm: api.pcm(), cur: null, end: null, armed: false, t: performance.now() };
       ses.g.gain.value = 0;
@@ -804,6 +912,7 @@ export function createEditor(api) {
     function arm(s) {
       if (s !== ses || s.armed) return;
       if (ac.state !== 'running') { ac.resume().then(() => arm(s), () => {}); return; }
+      wake(); // (it may say 'running' and not be: ticking() sees to that)
       s.armed = true;
       const R = ac.sampleRate, g = P[s.j], f0 = Math.ceil((ac.currentTime + 0.04) * R);
       s.g.gain.setValueAtTime(0, f0 / R);
@@ -1056,8 +1165,7 @@ export function createEditor(api) {
       if (!on) return;
       if (mode === 'wa') {
         if (!ses) { stop(); return; }
-        // an audio that does not start: Web Audio is given up, the next play uses the video's sound
-        if (!ses.armed && performance.now() - ses.t > 2500) { try { ac.close(); } catch (e) { /* closed */ } ac = false; stop(); return; }
+        if (!ticking()) { labels(); praf = requestAnimationFrame(tick); return; }
         fill();
         const p = where();
         if (p.done) { stop(total); return; }
@@ -1089,6 +1197,9 @@ export function createEditor(api) {
         else if (on) k = Math.max(0, P.findIndex(g => g.e > playPos(act, clock.get(act)) + 0.01));
         else { T = Math.min(T, total); still(); }
       }
+      // the level follows the cut (and the clean-up: measured with it or without)
+      level(true);
+      route();
       labels();
     }
     function stop(t) {
@@ -1099,7 +1210,8 @@ export function createEditor(api) {
       // at the end, the waiting video goes to the start: playing again is a switch, not a seek
       if (t === total && Q.length && mode === 'wa' && ready(idle)) place(idle, 0, Q[0].s + startLag);
       // the audio hardware is let go (an iPhone lets other apps play again)
-      if (ac && ac.state === 'running') setTimeout(() => { if (!on && ac && ac.state === 'running') ac.suspend().catch(() => {}); }, 500);
+      clearTimeout(rest);
+      if (ac && ac.state === 'running') rest = setTimeout(() => { if (!on && ac && ac.state === 'running') ac.suspend().catch(() => {}); }, 500);
       labels();
     }
     btn.addEventListener('click', () => {
@@ -1110,7 +1222,9 @@ export function createEditor(api) {
       mode = sound(api.pcm?.()) ? 'wa' : 'el';
       on = true;
       if (mode === 'wa') {
-        for (const el of els) { el.muted = true; warm(el); }
+        // (a play in the tap itself lets a video play with its sound later, should the Web Audio
+        // clock not run: an iPhone lets sound start only from a tap)
+        for (const el of els) { el.muted = true; warm(el); if (!el._tapped && el.readyState >= 2) { el._tapped = true; el.play().catch(() => {}); el.pause(); } }
         begin(T);
       } else {
         const p = at(T);
@@ -1150,7 +1264,7 @@ export function createEditor(api) {
       free: () => {
         stop();
         each(el => { el.removeAttribute('src'); el.load(); el._warm = false; el._k = null; });
-        if (ac) { ac.close().catch(() => {}); ac = null; out = null; }
+        if (ac) { ac.close().catch(() => {}); ac = null; out = undo = lim = null; }
         labels();
       },
       back: url => { each(el => { if (!el.getAttribute('src')) el.src = firstFrame(url); }); },
@@ -1177,7 +1291,7 @@ export function createEditor(api) {
       if (!wave && api.db()) queueDraw();
       segs = api.segments();
       doubts = api.doubts();
-      preview.set(segs);
+      preview.set(api.cut?.() ?? segs);
       $('edUndo').disabled = !api.canUndo();
       askRec = undefined;
       frameUI(cur);

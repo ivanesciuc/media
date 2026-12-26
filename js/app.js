@@ -16,9 +16,11 @@
 // The review step shows the cut on a timeline of the whole video (editor.js): the original video
 // darkens where the cut leaves it out, the edges of what stays can be dragged, each piece's label
 // (who speaks, or its language) keeps or cuts it, and a preview of the result plays below; the
-// user's edits sit on top of the automatic cut. The output is the video without the interpreter
-// (or cut down to one language), in the shape it was recorded in, with the voice cleaned up; it is
-// made again by itself whenever the cut it was made from changes. A bar at the bottom (and the
+// user's edits sit on top of the automatic cut; the preview sounds as the final video will (the
+// voice cleaned up, the joins faded, the level at -14 LUFS). The output is the video without the
+// interpreter (or cut down to one language), in the shape and size it was recorded in (at most
+// 1080 on its short side), with the voice cleaned up; it is made by itself on the last step, and
+// downloaded by itself once made, and made again whenever the cut changes. A bar at the bottom (and the
 // browser's own back and forward) moves between the steps without losing anything. The earlier
 // word-by-word review of the text is kept for later behind ?review=words (docs/word-review.md),
 // on the language path only.
@@ -28,6 +30,7 @@ import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, quietEdges, tim
 import { voiceLangs, findRoles, voiceSample, personKeep, isInterp, V } from './voices.js';
 import { createEditor, pauseHidden } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
+import { energies, loudness, undoVoice } from './level.js';
 import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
 import { createProgress, STAGE_OF } from './progress.js';
 
@@ -66,7 +69,8 @@ const S = {
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
   langDec: {}, fixes: {}, doubts: [], ops: [], f16: false,
   threads: 0, audioKept: null, audioCopy: null, // speech worker threads (0: ONNX Runtime's choice); the audio copy
-  res: 1080, voice: true, out: null, // out: the video made, {sig, url, name, file}
+  voice: true, out: null, // out: the video made, {sig, url, name, file}
+  kw: null, kwRaw: null, // the preview copy's loudness, every 10 ms (level.js): as it is, and with the clean-up undone
 };
 let t = makeT(S.ui);
 
@@ -278,6 +282,7 @@ function applyTexts() {
   if (S.step === 3) renderSummary();
   // (the MP4's name is in the page's language: _sem-interprete, _no-interpreter, _sin-interprete)
   if (S.out && S.mode === 'person') { S.out.file = outName(); $('#dl').download = S.out.file; }
+  navUI(); // (the bar's step name and its button, in the new language)
   status(S.stKey, S.stF);
 }
 
@@ -491,7 +496,7 @@ async function onFile(file) {
   S.run = (S.run || 0) + 1; // a new count in the analysis pop-up
   S.voP = null; S.vo = null; S.voices = null; S.voJob = null; S.pieceJob = null; S.voFail = false;
   S.mode = null; S.roles = null;
-  S.pcm = null;
+  S.pcm = null; S.kw = null; S.kwRaw = null;
   S.lidJob = null; S.heard = false; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
   if (S.langs) S.spoken = S.langs.slice();
   S.langs = null; S.keep = null;
@@ -521,6 +526,20 @@ async function onFile(file) {
   analyze().catch(e => { if (S.file !== file || e?.code === 'cancelled') return; status(null); fail(e, 'analyze'); });
 }
 
+/** The loudness of the preview's copy of the sound, every 10 ms, for its level (level.js): measured
+ *  in parts while the rest goes on (a second or two an hour of video on a phone). `raw`: with the
+ *  voice clean-up undone, for a preview without it (only once the clean-up is turned off). */
+function measure(pcm, raw) {
+  const key = raw ? 'kwRaw' : 'kw';
+  if (!pcm || S[key] || S[key + 'P'] === pcm) return;
+  S[key + 'P'] = pcm;
+  energies(pcm, { pre: raw ? undoVoice : null }).then(K => {
+    if (S.pcm !== pcm || !K) return;
+    S[key] = K;
+    if (ready()) editor?.update();
+  }, e => console.warn('loudness', e)).finally(() => { if (S[key + 'P'] === pcm) S[key + 'P'] = null; });
+}
+
 /** Everything that needs no answer from the user: the audio, split into pieces where there is
  *  speech, who speaks when, and then which way the video is cut (pickMode). */
 async function analyze() {
@@ -534,6 +553,7 @@ async function analyze() {
   const pcm = previewAudio(); // the sound of the preview (editor.js) and of the voice samples
   if (S.file !== file) return;
   S.pcm = pcm;
+  measure(pcm, false);
   S.heard = true;
   // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
   if (PHONE) ffmpegFree();
@@ -791,7 +811,8 @@ function playSample(which) {
     // in and out so it doesn't click
     let peak = 1;
     for (let f = f0; f < f1; f++) { const a = Math.abs(D[f]); if (a > peak) peak = a; }
-    const g = Math.min(4, 0.8 * 32768 / peak) / 32768, F = Math.round(0.02 * R), n = f1 - f0;
+    // (the copy is 6 dB down, ffmpeg.js PREVIEW_SCALE)
+    const g = Math.min(8, 0.8 * 32768 / peak) / 32768, F = Math.round(0.02 * R), n = f1 - f0;
     const fill = x => { for (let k = 0; k < n; k++) x[k] = D[f0 + k] * g * Math.min(1, k / F, (n - 1 - k) / F); return x; };
     let src;
     if (IOS && !navigator.audioSession) {
@@ -990,6 +1011,8 @@ function setReviewTexts() {
 }
 function renderLive() {
   setReviewTexts();
+  // (the word review's hint is its lede; the cut's own is a small help line)
+  $('#textHint').classList.toggle('help', !wordReview());
   $('#textHint').textContent = t(wordReview() ? 'textHintWords' : 'reviewHint', { lang: t('lang.' + (S.keep || 'pt')) });
   liveMeta();
 }
@@ -1259,7 +1282,16 @@ function editorApi() {
     keep: () => S.keep,
     words: () => S.words,
     db: () => S.db,
-    pcm: () => S.pcm, // the preview's sound: {rate, data}, 16-bit mono
+    pcm: () => S.pcm, // the preview's sound: {rate, data}, 16-bit mono, the voice cleaned up
+    // what the preview plays: the very stretches of the final file (frame-aligned), with or
+    // without the voice clean-up, and their loudness (LUFS) as they are joined
+    cut: () => (S.cutReady && S.pieces ? cut().segs : []),
+    voice: () => S.voice,
+    loudness: segs => {
+      if (!S.voice) measure(S.pcm, true);
+      const K = (!S.voice && S.kwRaw) || S.kw;
+      return K ? loudness(K, segs) : null;
+    },
     // nothing is asked on the timeline (the word review's doubts stay in its text)
     doubts: () => [],
     answer: () => {},
@@ -1316,23 +1348,23 @@ function resumeWords() {
 
 // ------------------------------------------------------------------------------- 04 export
 
-// The video comes out in the shape it was recorded in: the whole picture, nothing cropped or added
-// (it goes on to an editing app anyway, where the shape can change). Only the size can be smaller.
+// The video comes out in the shape and size it was recorded in: the whole picture, nothing cropped
+// or added (it goes on to an editing app anyway, where the shape can change), and at most 1080 px
+// on its short side (a phone's own 1080×1920; a 4K video comes out at 1080p, a small one is not made
+// bigger).
 const ORIG = FORMATS.find(f => f.id === 'orig');
 const FRAME = { mode: 'fill', x: 0.5, y: 0.5 };
-/** The output size at a resolution: the source's own, with its short side at most `res` px. */
-const outSize = res => outputSize(ORIG, S.src.W, S.src.H, res);
+const SHORT = 1080;
+/** The output size: the source's own, with its short side at most SHORT px. */
+const outSize = () => outputSize(ORIG, S.src.W, S.src.H, SHORT);
 /** The shape's usual name (9:16, 16:9...), if it has one. */
 const ratioName = (W, H) => { const f = FORMATS.find(x => x.w && Math.abs(x.w / x.h - W / H) < 0.01); return f ? `${f.w}:${f.h}` : ''; };
-/** The resolutions to offer: 1080p and 720p, as the source's own shape, once each (a small source
- *  is not made bigger, so both can be its own size). */
-const resOpts = () => [1080, 720].map(r => ({ r, ...outSize(r) })).filter((o, i, a) => a.findIndex(x => x.W === o.W && x.H === o.H) === i);
 
 /** What a video is made from: the cut's stretches, the way it was cut (the language, or who is
  *  who), the size and the voice option. A video made from anything else is not the cut as it is
  *  now, and is never offered. */
 const sigOf = c => {
-  const { W, H } = outSize(S.res), how = S.mode === 'person' ? `who:${S.roles?.main}` : S.keep;
+  const { W, H } = outSize(), how = S.mode === 'person' ? `who:${S.roles?.main}` : S.keep;
   return JSON.stringify([S.file?.name, S.file?.size, how, W, H, S.voice, c.segs.map(g => [g.s, g.e, g.frames, g.qa, g.qb])]);
 };
 /** The downloaded file's name: the video's own, with what was cut out of it (or the kept
@@ -1349,18 +1381,27 @@ function dropOut() {
   v.pause(); v.removeAttribute('src'); v.load();
   $('#dl').removeAttribute('href');
   $('#result').hidden = true;
+  $('#dlNote').hidden = true;
   URL.revokeObjectURL(o.url);
   dropOutput(o.name);
+}
+
+// Once made, the video is downloaded by itself, once (a video is told apart from another by what it
+// was made from, sigOf): back and forth between the steps with nothing changed downloads nothing
+// again; an edit makes a new video, and that one is downloaded too. The button stays, for a second
+// copy or a browser that held the download back (Safari on an iPhone always asks first).
+const saved = new Set();
+function autoSave() {
+  if (S.step !== 3 || !S.out || saved.has(S.out.sig)) return;
+  saved.add(S.out.sig);
+  $('#dl').click();
+  $('#dlNote').hidden = false;
 }
 
 function renderSummary() {
   const wait = !ready();
   $('#waitMake').hidden = !wait;
-  const opts = S.src ? resOpts() : [];
-  if (opts.length && !opts.some(o => o.r === S.res)) S.res = opts[0].r;
-  $('#res').replaceChildren(...opts.map(o => el('button', { type: 'button', class: o.r === S.res ? 'on' : '', 'aria-pressed': String(o.r === S.res), onclick: () => setOpt({ res: o.r }) }, `${o.W}×${o.H}`)));
-  const now = S.src && outSize(S.res), r = now && ratioName(now.W, now.H);
-  $('#shape').textContent = t('shape', { r: r ? ` (${r})` : '' });
+  const now = S.src && outSize(), r = now && ratioName(now.W, now.H);
   $('#make').hidden = true;
   if (wait) { $('#summary').replaceChildren(); return; }
   const c = cut();
@@ -1369,16 +1410,19 @@ function renderSummary() {
   $('#summary').replaceChildren(
     el('span', {}, el('b', {}, t('summary', { a: mmss(S.src.duration), b: mmss(c.total) }))),
     el('span', {}, S.mode === 'person' ? t('who.summary') : t('lang.' + S.keep)),
-    el('span', {}, `${now.W}×${now.H}`));
+    el('span', {}, `${now.W}×${now.H}${r ? ` · ${r}` : ''}`));
   // after a video that failed, it is made again only when asked (or when the cut changes)
   $('#make').hidden = busy || !!S.out || S.failed !== sigOf(c);
 }
 
-/** A change of size or voice option on the export step: the video made before is not this one. */
+/** A change of the voice option on the export step: the video made before is not this one. */
 function setOpt(o) {
   const was = S.voice;
   Object.assign(S, o);
   $('#voice').checked = S.voice;
+  const h = $('#outPrev .op-hint');
+  h.dataset.t = S.voice ? 'previewHint' : 'previewHintRaw';
+  h.textContent = t(h.dataset.t);
   // the voice clean-up also fades the other voice's short sounds at the edges: the preview follows
   if (S.voice !== was && ready()) editor?.update();
   exportUI();
@@ -1395,7 +1439,7 @@ function exportUI() {
   if (S.step === 3) renderSummary();
   clearTimeout(soon);
   soon = 0;
-  // a moment's wait, so that a quick change of size doesn't start a video only to stop it
+  // a moment's wait, so that a quick change of the option doesn't start a video only to stop it
   if (S.step === 3 && s && !S.out && !busy && S.failed !== s && cut().segs.length) {
     making(0);
     soon = setTimeout(() => {
@@ -1404,6 +1448,8 @@ function exportUI() {
       else { exportUI(); if (!soon) resumeWords(); }
     }, 350);
   } else if (!busy) $('#progress').hidden = true;
+  // the video made while the step was left: downloaded now that it is back
+  autoSave();
   navUI();
 }
 
@@ -1435,7 +1481,7 @@ async function make() {
   making(0);
   let name = null;
   try {
-    const { W, H } = outSize(S.res);
+    const { W, H } = outSize();
     if (!(await canEncode(W, H))) throw Object.assign(new Error('encode'), { code: 'encode' });
     // on a phone the speech model and then ffmpeg give their memory back before the video is encoded
     // (a worker that stops meanwhile has given its memory back all the same)
@@ -1459,7 +1505,9 @@ async function make() {
     $('#dl').href = url;
     $('#dl').download = S.out.file;
     $('#result').hidden = false;
+    $('#dlNote').hidden = true;
     if (S.step === 3) $('#result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    autoSave();
   } catch (e) {
     if (e?.code !== 'abort') { S.failed = s; fail(e, 'render'); }
   } finally {

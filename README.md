@@ -69,18 +69,33 @@ closed or reloaded.
 
    Below, the **preview of the final video** plays only the stretches that stay, one after the
    other, so you can scroll down, watch, go back up and adjust until it is right. The MP4 is
-   made from the same cut. The preview only joins the stretches, as the MP4 does, with nothing
-   added: its sound comes from a 24 kHz copy of the audio (made with the analysis's, 2.9 MB a minute)
-   played through Web Audio, each stretch scheduled to start on the sample where the one before
-   ends, with 5 ms fades so the joins don't click. So nothing is heard twice, stretched or late,
-   however slowly the phone seeks (the earlier preview, which played the video's own sound, did
-   all three on an iPhone). The picture follows the sound: two muted videos take turns, the one off
+   made from the same cut, and the preview sounds as the MP4 will: the same stretches, cleaned up
+   by the same voice chain, with the same 12 ms fades at the joins, at the same -14 LUFS. Its sound
+   comes from a 24 kHz copy of the audio (made with the analysis's, 2.9 MB a minute; the voice
+   chain runs on it at 48 kHz, as in the MP4, while the 16 kHz copy the analysis reads stays as
+   recorded) played through Web Audio, each stretch scheduled to start on the sample where the one
+   before ends, read between its samples through a 16-tap windowed sinc. So nothing is heard
+   twice, stretched or late, however slowly the phone seeks (the earlier preview, which played the
+   video's own sound, did all three on an iPhone). Its level is the copy's
+   loudness over the stretches that stay (ITU-R BS.1770, as loudnorm measures it, `js/level.js`),
+   worked out again at each change of the cut, with a limiter on the peaks; with *Clean up the
+   voice* turned off the preview takes the chain's EQ out again (its exact inverse) and is levelled
+   on that. Recorded and compared with the MP4 on the four test videos, the two are within 0.1 dB
+   in loudness and 0.6 dB in tone from 100 Hz to 8 kHz, and their waveforms correlate at 0.99 once
+   aligned. What still differs: the preview is in mono (the recording's two channels mixed; the
+   MP4 keeps both), the 24 kHz copy has nothing above 12 kHz (and up to 2 dB less at 10 kHz), and
+   the MP4's loudnorm rides the level slowly over a few seconds where the preview holds one level
+   (80% of the time within 0.6 dB of each other, within 1.5 dB on the video that needed the most
+   gain). The picture follows the sound: two muted videos take turns, the one off
    screen waiting at the next stretch, so a join is a switch rather than a seek; a picture that
    drifts is nudged back by its speed, and it never runs on into a part that is cut. Recorded, the
    preview's sound is the kept stretches sample for sample, with no gap at the joins. On an iPhone
    older than iOS 16.4 (Web Audio there is silent with the ringer off) one video plays with its own
-   sound and seeks at each join: it can pause for a moment there, but repeats nothing. The volume
-   levelling and the voice cleanup are left for the MP4. A video scrolled out of sight (less than a
+   sound and seeks at each join: it can pause for a moment there, but repeats nothing; that sound
+   is neither cleaned up nor levelled. Each tap on play wakes the audio again (Safari can say it is
+   running when its clock stands still, and stops it as 'interrupted' for a call or Siri): if the
+   clock still stands still a quarter of a second later it is woken once more, and after 1.5 s the
+   preview plays the video's own sound instead. A video scrolled out of sight (less than a
    third of it left on screen) pauses: the preview, the finished MP4, and the original above once
    both its picture and its timeline are out of sight.
 
@@ -186,15 +201,17 @@ closed or reloaded.
    field to type the right one) is kept for when the words matter again: add `?review=words` to
    the address (the language fallback only), and see [docs/word-review.md](docs/word-review.md).
 4. **Done**: the MP4 (H.264 + AAC), in the shape it was recorded in: the whole picture, nothing
-   cropped or added (the video goes on to an editing app, where the shape can change). 1080p or
-   720p is the source's own size with its short side at most 1080 or 720 (a 1080×1920 video gives
-   1080×1920 or 720×1280; a smaller one is not made bigger), and the file is
+   cropped or added (the video goes on to an editing app, where the shape can change). Its size is
+   the source's own with its short side at most 1080 (a 1080×1920 video stays 1080×1920, a 4K one
+   gives 1080×1920; a smaller one is not made bigger), and the file is
    `<name>_sem-interprete.mp4` (`_no-interpreter` with the page in English, `_sin-interprete` in
    Spanish; `<name>_<LANGUAGE>.mp4` on the language fallback). The video is made by itself when
    the step opens, and made again whenever what it was made from changes (the cut, who is who or
-   the language, the size, the voice option): a
+   the language, the voice option), and each video made is downloaded by itself, once: going back
+   and coming here again with nothing changed doesn't download it again, and a line under it says
+   the download started (*Download MP4* is still there for when the browser held it back). A
    video that isn't the cut as it is now is never offered, so going back to fix an edge and coming
-   here again downloads the fixed one. The audio is cut with short fades so the joins
+   here again downloads the fixed one. The audio is cut with 12 ms fades so the joins
    don't click, lightly cleaned up (rumble filter, a gentle EQ and noise gate; can be turned off)
    and brought to -14 LUFS.
 
@@ -208,7 +225,8 @@ closed or reloaded.
 | `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, hears the stretches where the voices mix again frame by frame, traces each voice's reach across the hand-offs, checks that the voices are real (`findVoices`, `relabel`, `edgeReach`, worker); who is the preacher and who the interpreter, from the rhythm of the turns (`findRoles`), and the pieces the cut by person keeps (`personKeep`, page); on the language fallback, names each voice's language (`voiceLangs`, page) | worker, page |
 | `js/analyze.js` | builds the cut and places its edges outwards so the kept voice's words stay whole (`buildBlocks`, `bridge`, `placeEdges`), fades out the other voice's short sounds at the edges (`quietEdges`), and, on the language fallback, calibrates the language scores on the video itself | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
-| `js/ffmpeg.js` | ffmpeg.wasm: the 16 kHz audio the analysis reads; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
+| `js/ffmpeg.js` | ffmpeg.wasm: the 16 kHz audio the analysis reads, and the preview's 24 kHz copy cleaned up as the final audio is; the final audio (voice clean-up, cut with short fades, two-pass loudnorm, AAC) | worker |
+| `js/level.js` | the preview's level: loudness as ITU-R BS.1770 has it (K-weighting, 400 ms blocks, the two gates) over the stretches that stay, from the preview's copy; the voice chain's EQ undone, for the preview with the clean-up off | page |
 | `js/formats.js`, `js/compositor.js` | the output size (the source's own shape) and the frame drawn at that size | page |
 | `js/progress.js` | the analysis pop-up (over *Who's who* while the voices are found; on the language fallback, over the review until its cut is ready): its stages, their progress, the page locked under it | page |
 | `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux, streamed into a file in the site's private storage where the browser allows it (else built in memory) | page |
