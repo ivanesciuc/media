@@ -89,18 +89,19 @@ closed or reloaded.
    jumped over the cut parts, so it looked unedited. A `#t=0.001` on the video's address makes
    Safari show the first frame before anything plays.
 
-   **Nothing is asked.** The cut is placed as soon as the languages are known, and the review
-   opens on it: Media decides every piece itself and leans towards keeping. A piece whose
-   language stays unclear is kept, and so is a piece where both voices are heard at once (one
-   speaking over the other, and neither voice clearly the nearer), since better a few words of the
-   other language than a word of the kept one lost. Then the kept language is transcribed, window
-   by window, only to write its words on the timeline: the transcript never moves the cut, it
-   waits while the MP4 is made, and it doesn't keep the screen on. Whisper can go round in a loop
-   on a window (the same two words over and over to the window's end, seen on a phone): such a
-   window is heard once more with a repetition penalty, and what still loops is cut off.
+   **Nothing else is asked.** The cut is placed as soon as the voices are confirmed, and the review
+   opens on it: Media decides every piece itself and leans towards keeping. Every piece that isn't
+   the interpreter's stays: the preacher's in any language, a piece where no voice is clear, a third
+   voice (someone praying from the floor), and a stretch where both are heard at once, since better
+   a few words of the interpreter than a word of the preacher lost. On the language fallback the cut
+   is placed once the languages are known, and the kept language is then transcribed, window by
+   window, only to write its words on the timeline: the transcript never moves the cut, it waits
+   while the MP4 is made, and it doesn't keep the screen on. Whisper can go round in a loop on a
+   window (the same two words over and over to the window's end, seen on a phone): such a window is
+   heard once more with a repetition penalty, and what still loops is cut off.
 
    **Edges.** An edge only ever moves outwards from the pieces that stay, so no word of the kept
-   language is cut short:
+   voice is cut short:
    - at a hand-off (the other voice starting with less than 0.1 s between them, where one can
      start before the other ends), as far as the kept voice is still heard. The voice's reach
      across each hand-off is traced with prints of 0.4 s every 0.1 s, from the hand-off outwards,
@@ -129,42 +130,48 @@ closed or reloaded.
    interpreter's sound was left (12.4 s, 68.2 s, 72.2 s) and one more of 0.08 s; on the
    automatic cut it finds none, since its edges already fall in the dips.
 
-   Measured against a cut the user made by hand of the 55 s test sermon (keeping Portuguese; on
-   audible time, silence left out), the Portuguese cut away went from 3.2 s to 1.1 s (half of what
-   is left is English the user kept too), for 0.5 s more of English, mostly the fading end of an
-   interpreter's word. The three words that were cut short (*Espírito Sant-*, *Sagradas let-*,
-   *-que essa era*) are now whole. On harder cases made from the two test videos (12 cases:
-   hand-offs with no pause, half a second of overlap, Portuguese 4 dB louder, a second of
-   Portuguese over the English), against the same cut with the pieces' own edges, the kept
-   language cut away went from 4.1 s to 2.6 s keeping Portuguese and from 6.8 s to 3.3 s keeping
-   English, with about 0.5 s and 0.8 s more of the other language left in per minute.
+   **How well it cuts.** On four test sermons with an interpreter (44 s, 55 s, 46 s and 94 s; for
+   two of them the truth is the user's own cut, for the others the voices marked by hand, on
+   audible time), the preacher's speech cut away went from 3.5 s in all to 2.6 s, and the interpreter's
+   speech left in from 16.8 s to 10.5 s, against the same cut by person with the speech found by
+   its energy alone and no second pass over the voices (below). With a little noise added to the audio, four
+   times, the score that weighs a second of the preacher lost as three of the interpreter kept went
+   from 25.6 to 19.7 on average. The 46 s sermon is the hardest: the two voices are closer than in
+   the others, the preacher switches from Portuguese to English for three lines (*won't you come /
+   come like you've promised / pour out Your Spirit*) and back, the interpreter, caught by
+   surprise, doesn't translate the first, and twice the two speak at once. All of the preacher's
+   English stays, and two quiet lines that were cut before (*Só que a gente*, *Depois do quê?*) stay
+   too; 0.3 s of his speech is cut, and 3.7 s of the interpreter's is left in, mostly at the edges
+   of the overlaps. Leaving in a little of the interpreter is the side Media errs on: it is easy to
+   cut in an editing app, and a word cut away here can't be put back there.
 
-   Against the user's own cut of a second sermon (94 s, keeping Portuguese), the Portuguese cut
-   away went from 2.3 s to 1.0 s (0.4 s of it is the English the video opens with, which the user
-   kept), for 1.0 s more of English; where Whisper base (phones) got the preacher's language wrong
-   (see *Voices*), from 8.2 s to 2.1 s. Leaving in a little of the other language is the side Media
-   errs on: it is easy to cut in an editing app, and a word cut away here can't be put back
-   there.
-
-   **Voices.** Before the languages are looked for, Media finds who speaks when (WeSpeaker, a
-   6.7 MB voice model; 5–15 s for a minute of video on a phone). The speech is cut into stretches
-   of about 0.8 s, each gets a voice print, and the prints are grouped into voices with no help
-   from Whisper. Where a piece holds two voices with no pause between them (the interpreter starts
+   **Voices.** Media tells the voices apart by how they sound, not by what they say (WeSpeaker, a
+   6.7 MB voice model): the speech is cut into stretches of about 0.8 s, each gets a voice print
+   (256 numbers that describe the voice, whatever the language), and the prints are grouped into
+   voices. So a preacher who switches language is still one voice. The speech is found by the
+   energy of the sound and by Silero VAD (a 1.2 MB speech detector, about 0.1 s a minute), which
+   hears the quiet lines the energy misses; a quiet line is cut only when its print is clearly the
+   interpreter's. Where a piece holds two voices with no pause between them (the interpreter starts
    as the preacher ends) it is split where the voice changes: each point is heard with a window
    before it and one after it (0.1 s apart, then 0.05 s), and the split stays only when the two
    windows clearly differ and each part, heard whole, is clearly one of the voices (parts of 0.6 s
-   or more). Then Whisper names the voices: a voice whose sure pieces are 80% or more in one
-   language speaks that language, and a voice heard in both (one person speaking both languages)
-   is left out. When that names fewer than two languages, the voice that leans the most to one
-   language and the one that leans the most to the other are named so, if each is still 60% or
-   more its language: Whisper base, on a phone, can be wrong on one speaker (on the 94 s sermon
-   it heard only 71% of the preacher's sure pieces as Portuguese; with no voices named, 8 s of
-   Portuguese were cut). The voices are used only when they are real: each stretch nearer its own
-   voice (made without it) than any other in 80% or more of cases, the voices well apart, and a clear
-   voice on 70% or more of the speech. A clear voice then decides its pieces' language. The bar
-   above the timeline says *2 voices, one per language*. With voice prints made at random, 500
-   times, the voices switched themselves off every time; without them, the hand-offs get a lean
-   of 0.2 s into the other voice where the voice changes with no pause, and the rest is the same.
+   or more). Then each stretch of speech where the voices mix (two voices, or a piece no voice is
+   clear for) is heard again frame by frame: a print of 0.8 s every 0.2 s, and the voice of each
+   frame chosen so that all the frames fit their prints best, with a small cost for each change of
+   voice; a piece is split where the frames' voice changes (parts of 0.4 s or more). This pass found
+   most of what the first one missed where the two speak at once.
+
+   **Who is who** comes from the rhythm of the turns: the interpreter starts almost as soon as the
+   preacher stops (on the test sermons, mostly under 0.1 s), while the preacher waits a little
+   before going on (mostly 0.3–0.6 s), and a turn of the preacher's is followed by one of about its length (the same
+   thing said again). The card then asks to confirm. When the two clues are weak or point different
+   ways, the card says Media isn't sure: on the 46 s sermon, where the interpreter left a line out,
+   the guess was right but not sure. The voices are used only when they are real: each stretch
+   nearer its own voice (made without it) than any other in 80% or more of cases, the voices well
+   apart, and a clear voice on 70% or more of the speech. With voice prints made at random, 500
+   times, the voices switched themselves off every time. Otherwise Media falls back to the cut by
+   language, where Whisper names each voice's language as before (a voice whose sure pieces are 80%
+   or more in one language speaks it; then a clear voice decides its pieces' language).
 
    The full word review that came before (every doubtful word, with Whisper's other reading and a
    field to type the right one) is kept for when the words matter again: add `?review=words` to
@@ -186,11 +193,11 @@ closed or reloaded.
 
 | part | does | runs on |
 |---|---|---|
-| `js/segment.js` | speech regions and short pieces from the audio energy | worker |
+| `js/segment.js` | speech regions and short pieces from the audio energy, and the quiet speech Silero VAD hears beside them | worker |
 | `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
-| `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made | worker (wasm) |
-| `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, traces each voice's reach across the hand-offs, checks that the voices are real (`findVoices`, `edgeReach`, worker); names each voice's language and lets a clear voice decide, or marks two voices at once (`voiceLangs`, page) | worker, page |
-| `js/analyze.js` | calibrates the language scores on the video itself, builds the cut and places its edges outwards so the kept language's words stay whole (`buildBlocks`, `bridge`, `placeEdges`), and fades out the other voice's short sounds at the edges (`quietEdges`) | page |
+| `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made; Silero VAD's speech probability every 32 ms (`models/silero-vad/`) | worker (wasm) |
+| `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, hears the stretches where the voices mix again frame by frame, traces each voice's reach across the hand-offs, checks that the voices are real (`findVoices`, `relabel`, `edgeReach`, worker); who is the preacher and who the interpreter, from the rhythm of the turns (`findRoles`), and the pieces the cut by person keeps (`personKeep`, page); on the language fallback, names each voice's language (`voiceLangs`, page) | worker, page |
+| `js/analyze.js` | builds the cut and places its edges outwards so the kept voice's words stay whole (`buildBlocks`, `bridge`, `placeEdges`), fades out the other voice's short sounds at the edges (`quietEdges`), and, on the language fallback, calibrates the language scores on the video itself | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output size (the source's own shape) and the frame drawn at that size | page |

@@ -147,13 +147,13 @@ def main():
     tracked(d, (x0 + 60, y0 + 7), 'Media', font('InterTight-SemiBold.ttf', 29), (255, 255, 255), -.02)
 
     # kicker, headline (second line in mint), lead
-    tracked(d, (x0, 164), 'CORTE POR IDIOMA', font('InterTight-Medium.ttf', 17), (222, 245, 233), .2)
+    tracked(d, (x0, 164), 'REMOVE O INTÉRPRETE', font('InterTight-Medium.ttf', 17), (222, 245, 233), .2)
     head = font('InterTight-SemiBold.ttf', 100)
     tracked(d, (x0 - 4, 214), 'Hey Media Team,', font('InterTight-SemiBold.ttf', 70), (255, 255, 255), -.05)
-    tracked(d, (x0 - 5, 294), 'qual language quieres?', head, MINT, -.05)
+    tracked(d, (x0 - 5, 294), 'who se queda no vídeo?', head, MINT, -.05)
     lead = font('Literata-latin.woff2', 27, axes=[24, 400])
-    d.text((x0, 470), 'Envie a pregação traduzida e baixe só o idioma', font=lead, fill=ON_DEEP)
-    d.text((x0, 506), 'que você quer.', font=lead, fill=ON_DEEP)
+    d.text((x0, 470), 'Envie a pregação com intérprete e baixe o', font=lead, fill=ON_DEEP)
+    d.text((x0, 506), 'vídeo só com a voz do pregador.', font=lead, fill=ON_DEEP)
 
     # pill labels, bottom right
     pf = font('InterTight-SemiBold.ttf', 18)
