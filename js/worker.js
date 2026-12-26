@@ -123,7 +123,7 @@ async function handle(m) {
         const TT = await transformers();
         check(m.id);
         const VM = await loadVad(TT);
-        try { vad = vadRegions(await vadProbs(TT, VM, a, f => { check(m.id); post('progress', { stage: 'speech', f }); }), a.length / 16000); }
+        try { vad = vadRegions(await vadProbs(TT, VM, a, f => { check(m.id); post('progress', { stage: 'speech', id: m.id, f }); }), a.length / 16000); }
         finally { try { await VM.dispose(); } catch (e) { /* gone with the worker anyway */ } }
       } catch (e) {
         if (e?.cancelled != null) throw e;
@@ -147,7 +147,7 @@ async function handle(m) {
       const VM = await loadVoice(await transformers());
       try {
         const printer = async spans => { check(m.id); return voicePrints(VM, audio, spans, () => check(m.id), PRINT_BATCH); };
-        const vo = await findVoices(seg.pieces, printer, f => post('progress', { stage: 'voice', f }));
+        const vo = await findVoices(seg.pieces, printer, f => post('progress', { stage: 'voice', f }), { frames: m.frames });
         check(m.id);
         if (vo) seg = { ...seg, pieces: vo.pieces };
         post('voice', { id: m.id, vo, seconds: (performance.now() - t0) / 1000 });

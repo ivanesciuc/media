@@ -160,7 +160,14 @@ closed or reloaded.
    clear for) is heard again frame by frame: a print of 0.8 s every 0.2 s, and the voice of each
    frame chosen so that all the frames fit their prints best, with a small cost for each change of
    voice; a piece is split where the frames' voice changes (parts of 0.4 s or more). This pass found
-   most of what the first one missed where the two speak at once.
+   most of what the first one missed where the two speak at once. It takes about five prints a
+   second of speech, so it keeps to 4,500 frames on a computer and 1,500 on a phone: on a long
+   sermon they go to the stretches that need them most (the most of their time no voice is clear
+   for, then the most changes of voice), each heard at full detail. On a 15-minute sermon (the
+   55 s one sixteen times over) the cut is as good as on the short one, about 1 s of the
+   preacher's speech cut away and 1 s of the interpreter's left in for each 55 s, with either
+   budget; the same frames spread thinner over the whole sermon were tried and were worse than
+   none.
 
    **Who is who** comes from the rhythm of the turns: the interpreter starts almost as soon as the
    preacher stops (on the test sermons, mostly under 0.1 s), while the preacher waits a little

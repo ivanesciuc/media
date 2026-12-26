@@ -52,7 +52,8 @@ export const V = {
   LHOP: 0.2,     // a frame every this many seconds ...
   LWIN: 0.8,     // ... each a print this long, centred on it (s; shorter at a stretch's edges ...
   LMIN: 0.4,     // ... but never shorter than this; a stretch shorter than this is left as it is)
-  LMAXF: 1500,   // at most this many frames in all: a long sermon gets them further apart
+  LMAXF: 1500,   // at most this many frames in all (the page asks for more on a computer): on a
+                 // long sermon they go to the stretches that need them most, each heard at full detail
   LTAU: 0.1,     // the cost of a change of voice from one frame to the next (in similarity)
   LPART: 0.4,    // a piece is split where the frames' voice changes, into parts of at least this (s)
   QUIET: 0.16,   // a quiet piece (heard by Silero only) is cut only when its print is nearer the
@@ -112,7 +113,7 @@ function best2(sc) {
  * and its voice (-1: none, under MIN or no clear voice); `voices` (`{ c, dur }`: the mean print
  * and the speech time of each); and `reach` (edgeReach). `onProgress(f)` gets 0..1.
  */
-export async function findVoices(pieces, printer, onProgress) {
+export async function findVoices(pieces, printer, onProgress, opt = {}) {
   const segs = voiceSegments(pieces);
   if (segs.length < 2) return null;
   const P = [];
@@ -189,7 +190,7 @@ export async function findVoices(pieces, printer, onProgress) {
   // only moves edges outwards: if tracing it fails, the rest still stands
   // (if it fails, a phone short of memory, the voices found so far still stand)
   let rl = { pieces: out, info };
-  try { rl = await relabel(out, info, voices, printer, f => onProgress?.(0.55 + 0.3 * f)); } catch (e) {
+  try { rl = await relabel(out, info, voices, printer, f => onProgress?.(0.55 + 0.3 * f), opt); } catch (e) {
     if (e?.cancelled != null) throw e;
   }
   let reach = {};
@@ -208,7 +209,7 @@ export async function findVoices(pieces, printer, onProgress) {
  * V.CLEAR. Stretches of one clear voice are left as they are. Returns `{ pieces, info }` as
  * findVoices' (`split`, `join` on the parts).
  */
-export async function relabel(pieces, info, voices, printer, onProgress) {
+export async function relabel(pieces, info, voices, printer, onProgress, opt = {}) {
   const C = voices.map(v => v.c), K = C.length;
   const runs = [];
   pieces.forEach((p, i) => { const l = runs.at(-1); if (l && p.s - l.e < V.LGAP) { l.e = Math.max(l.e, p.e); l.idx.push(i); } else runs.push({ s: p.s, e: p.e, idx: [i] }); });
@@ -216,14 +217,29 @@ export async function relabel(pieces, info, voices, printer, onProgress) {
     const vs = new Set(run.idx.map(i => info[i].v));
     return K >= 2 && run.e - run.s >= V.LMIN && (vs.size > 1 || vs.has(-1));
   };
-  // frames further apart on a long sermon, so that there are at most LMAXF in all
-  const total = runs.reduce((x, run) => x + (mixed(run) ? run.e - run.s : 0), 0), hop = Math.max(V.LHOP, total / V.LMAXF);
+  // at most `frames` frames in all (opt.frames, else V.LMAXF): on a long sermon they go to the
+  // stretches that need them most (the most of their time no voice is clear for, then the most
+  // changes of voice a second), each heard at full detail; the others stay as they are (frames
+  // further apart all over were tried, and were worse than none)
+  const need = run => {
+    let unclear = 0, changes = 0;
+    run.idx.forEach((i, j) => {
+      if (info[i].v < 0) unclear += pieces[i].e - pieces[i].s;
+      if (j && info[i].v !== info[run.idx[j - 1]].v) changes++;
+    });
+    return (unclear + 0.5 * changes) / (run.e - run.s);
+  };
+  const budget = opt.frames ?? V.LMAXF, chosen = new Set();
+  let used = 0;
+  for (const c of runs.filter(mixed).map(run => ({ run, n: Math.ceil((run.e - run.s) / V.LHOP), q: need(run) })).sort((x, y) => y.q - x.q)) {
+    if (used + c.n <= budget) { chosen.add(c.run); used += c.n; }
+  }
   const frames = [];
   for (let r = 0; r < runs.length; r++) {
     const run = runs[r];
-    if (!mixed(run)) continue;
+    if (!chosen.has(run)) continue;
     const ts = [];
-    for (let t = run.s + hop / 2; t < run.e; t += hop) ts.push(t);
+    for (let t = run.s + V.LHOP / 2; t < run.e; t += V.LHOP) ts.push(t);
     if (!ts.length) continue;
     // (each print is at least LMIN long: near a stretch's edge it reaches further in)
     const spans = ts.map(t => {

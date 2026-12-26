@@ -400,6 +400,8 @@ export async function vadProbs(T, M, audio, onProgress) {
     const r = await M({ input: new T.Tensor('float32', x, [k1 - k0, HOP + CTX]), h, c });
     out.set(r.speech_probs.data, k0);
     h = r.hn; c = r.cn;
+    // (a moment between calls, so a cancel can come in: onProgress may throw it)
+    await new Promise(res => setTimeout(res, 0));
     onProgress?.(k1 / n);
   }
   return out;

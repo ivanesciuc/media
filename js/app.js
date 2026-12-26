@@ -90,7 +90,8 @@ function onWorkerMsg({ data: m }) {
   // a restarted worker reads the model back from the browser's cache: that is no download
   if (m.type === 'download') { if (!S.modelReady) { S.dl = m.total ? m.loaded / m.total : 0; status(S.stKey, S.stF); } }
   else if (m.type === 'model') { S.device = m.device; S.dl = 1; S.modelReady = true; status(S.stKey, S.stF); }
-  else if (m.type === 'progress') status(m.stage, m.f);
+  // (the speech stage of a video that was replaced says nothing)
+  else if (m.type === 'progress') { if (m.id == null || m.id === S.pieceJob) status(m.stage, m.f); }
   else if (m.type === 'words') onWords(m);
   else if (m.type === 'probs') onProbs(m);
   else if (m.type === 'alts') onAlts(m);
@@ -434,7 +435,7 @@ function status(key, f) {
   // the review step says the same in its own line, and the pill would cover its timeline; the
   // question a wait is for is on the second step itself; the analysis pop-up says it all
   const asking = /^wait/.test(key || '');
-  if ((!key && !downloading) || S.step === 2 || (S.step === 1 && asking) || progress?.isOpen()) { box.hidden = true; return; }
+  if ((!key && !downloading) || S.step === 2 || (S.step === 1 && (asking || S.mode === 'person')) || progress?.isOpen()) { box.hidden = true; return; }
   // while the speech model downloads, that is the news
   if (downloading && key !== 'ready' && !asking) { key = 'model'; f = S.dl; }
   // downloaded (or cached) but still starting up: on a phone this can take a while
@@ -674,7 +675,8 @@ function voicesOnce() {
     try {
       let r;
       for (let n = 1; ; n++) {
-        try { r = await ask({ type: 'voice', id: S.voJob }, 'voice'); break; } catch (e) {
+        // (the frame pass over the voices: up to 1,500 frames on a phone, 4,500 on a computer)
+        try { r = await ask({ type: 'voice', id: S.voJob, frames: PHONE ? 1500 : 4500 }, 'voice'); break; } catch (e) {
           // a worker that stopped, a download that failed or memory that ran out: tried again in a
           // new worker, up to three times in all, after a longer pause each time (on a phone the
           // last on one thread, as in retrying); anything else, and the voices are left out
@@ -763,8 +765,6 @@ function stopSample() {
   if (p) {
     try { p.src.onended = null; p.src.stop(); } catch (e) { /* ended already */ }
     clearTimeout(p.timer);
-    // (the sound stops costing the phone anything until the next sample)
-    sampleAC?.suspend?.().catch(() => {});
   }
   if (S.step === 1 && S.mode !== 'lang') renderWho();
 }
@@ -808,7 +808,8 @@ function playSample(which) {
         sampleAC = new AC();
       }
       const ac = sampleAC;
-      if (ac.state !== 'running') ac.resume().catch(() => {});
+      // (always: Safari can still say 'running' for a context that is not)
+      ac.resume().catch(() => {});
       const buf = ac.createBuffer(1, n, R);
       fill(buf.getChannelData(0));
       src = ac.createBufferSource();
@@ -818,7 +819,8 @@ function playSample(which) {
     }
     const p = sample = { which, src, timer: 0 };
     // (onended, and a timer in case a browser doesn't say it ended)
-    const end = () => { if (sample === p) { sample = null; sampleAC?.suspend?.().catch(() => {}); renderWho(); } };
+    // (stop() lets go of the WAV's address too)
+    const end = () => { if (sample === p) { try { p.src.stop(); } catch (e) { /* ended */ } sample = null; renderWho(); } };
     src.onended = end;
     p.timer = setTimeout(end, (n / R) * 1000 + 400);
     const b = $(which === 'main' ? '#whoMain' : '#whoInterp');
