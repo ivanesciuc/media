@@ -548,6 +548,16 @@ async function analyze() {
     return ask({ type: 'audio', id, audio: a }, 'pieces', [a.buffer]);
   }, () => S.file === file);
   if (S.file !== file) return;
+  if (!P.pieces.length) {
+    // no speech at all (a silent video): no voices to tell apart and nothing to cut, so neither the
+    // voices nor the language fallback (and its download) are tried
+    stayAwake('analysis', false);
+    status(null);
+    S.file = null;
+    go(0);
+    fail(Object.assign(new Error('no speech'), { code: 'nospeech' }));
+    return;
+  }
   S.pieces = P.pieces;
   S.db = new Float32Array(P.db);
   S.prepared = true;
