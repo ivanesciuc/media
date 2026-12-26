@@ -79,13 +79,13 @@ closed or reloaded.
    video's own sound, did all three on an iPhone). Its level is the copy's
    loudness over the stretches that stay (ITU-R BS.1770, as loudnorm measures it, `js/level.js`),
    worked out again at each change of the cut, with a limiter on the peaks; with *Clean up the
-   voice* turned off the preview takes the chain's EQ out again (its exact inverse) and is levelled
-   on that. Recorded and compared with the MP4 on the four test videos, the two are within 0.1 dB
+   voice* turned off the preview takes the chain's EQ and shelf out again (their exact inverse; the
+   90 Hz high-pass and the gate stay in it) and is levelled on that. Recorded and compared with the MP4 on the four test videos, the two are within 0.1 dB
    in loudness and 0.6 dB in tone from 100 Hz to 8 kHz, and their waveforms correlate at 0.99 once
    aligned. What still differs: the preview is in mono (the recording's two channels mixed; the
    MP4 keeps both), the 24 kHz copy has nothing above 12 kHz (and up to 2 dB less at 10 kHz), and
    the MP4's loudnorm rides the level slowly over a few seconds where the preview holds one level
-   (80% of the time within 0.6 dB of each other, within 1.5 dB on the video that needed the most
+   (80% of the time within 0.75 dB of each other, within 1.5 dB on the video that needed the most
    gain). The picture follows the sound: two muted videos take turns, the one off
    screen waiting at the next stretch, so a join is a switch rather than a seek; a picture that
    drifts is nudged back by its speed, and it never runs on into a part that is cut. Recorded, the

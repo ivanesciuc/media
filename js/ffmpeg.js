@@ -130,7 +130,9 @@ export async function masterAudio(file, segs, { voice = true, lufs = -14, onProg
     const t0 = Math.max(0, batch[0].s - 1);
     const t1 = batch.at(-1).e + 1;
     // (the second before the first stretch warms the voice chain up)
-    const g = [`[0:a]${AS48},${voice ? VOICE + ',' : ''}asplit=${batch.length}${batch.map((_, j) => `[i${j}]`).join('')}`];
+    // (6 dB of room after the chain, whose EQ lifts the peaks: the parts are 16-bit, and the
+    // level is set again by loudnorm)
+    const g = [`[0:a]${AS48},${voice ? VOICE + ',volume=0.5,' : ''}asplit=${batch.length}${batch.map((_, j) => `[i${j}]`).join('')}`];
     batch.forEach((sg, j) => {
       const a = sg.s - t0, d = sg.e - sg.s;
       const f = Math.min(0.012, d / 4);

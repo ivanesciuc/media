@@ -750,7 +750,7 @@ export function createEditor(api) {
     // ac: the context (false: Web Audio is not used), out: the level, then (with the clean-up off)
     // its tone undone, then the limiter
     let ac = null, out = null, undo = null, lim = null, ses = null, began = 0, gain = null, rest = 0, froze = 0;
-    let wd = { ct: -1, at: 0, kick: 0 };
+    let wd = { ct: -1, at: 0, kick: 0, T: -1, Tat: 0 };
     window.__pvAudio = () => ({ ac, end: lim, ses, P, mode: () => mode, gain: () => gain, undo: !!undo }); // for tests: what the preview sounds like
     /** Asks the context to run. Always, whatever it says: Safari can say 'running' for a context
      *  whose clock stands still (right after suspend(), as the samples on the second step found), and
@@ -792,7 +792,7 @@ export function createEditor(api) {
         b.buffer = ac.createBuffer(1, 1, ac.sampleRate);
         b.connect(out);
         b.start();
-        wd = { ct: ac.currentTime, at: performance.now(), kick: performance.now() };
+        wd = { ct: ac.currentTime, at: performance.now(), kick: performance.now(), T: -1, Tat: performance.now() };
         return true;
       } catch (e) { ac = false; return false; }
     }
@@ -899,6 +899,7 @@ export function createEditor(api) {
     function begin(t) {
       quiet();
       level(false);
+      wd.T = -1; wd.Tat = performance.now(); // (what is heard has just been moved)
       const p = at(t);
       ses = { g: ac.createGain(), items: [], src: p.t, out: t, j: p.i, pcm: api.pcm(), cur: null, end: null, armed: false, t: performance.now() };
       ses.g.gain.value = 0;
@@ -1169,6 +1170,11 @@ export function createEditor(api) {
         fill();
         const p = where();
         if (p.done) { stop(total); return; }
+        // the clock runs but what is heard stands still (whatever the reason): after 1.5 s the
+        // video's own sound takes over, as for a clock that stands still
+        const now = performance.now();
+        if (Math.abs(p.out - wd.T) > 1e-3) { wd.T = p.out; wd.Tat = now; }
+        else if (now - wd.Tat > 1500) { window.__pvLog?.push({ still: p.out }); fallback(); labels(); praf = requestAnimationFrame(tick); return; }
         T = p.out;
         picture(p);
       } else if (!elTick()) return;

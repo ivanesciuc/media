@@ -283,7 +283,10 @@ function applyTexts() {
   // (the MP4's name is in the page's language: _sem-interprete, _no-interpreter, _sin-interprete)
   if (S.out && S.mode === 'person') { S.out.file = outName(); $('#dl').download = S.out.file; }
   navUI(); // (the bar's step name and its button, in the new language)
+  // (in the new language too; a pill that had gone stays gone)
+  const gone = $('#status').hidden;
   status(S.stKey, S.stF);
+  if (gone) $('#status').hidden = true;
 }
 
 /** The steps' names: the second one is "Who's who", or "Languages" on the language fallback. */
@@ -486,6 +489,7 @@ async function onFile(file) {
   $('#error').hidden = true;
   S.file = file;
   S.threads = 0;
+  savedSig = null;
   // nothing of the video before counts any more: its audio, its voices and who is who, its
   // languages, its cut, its transcript and its MP4 (one being made is stopped). The languages chosen
   // for it are offered again, to confirm for this one, if it falls back to them too
@@ -1388,12 +1392,13 @@ function dropOut() {
 
 // Once made, the video is downloaded by itself, once (a video is told apart from another by what it
 // was made from, sigOf): back and forth between the steps with nothing changed downloads nothing
-// again; an edit makes a new video, and that one is downloaded too. The button stays, for a second
+// again; an edit makes a new video, and that one is downloaded too (so is the one before, if the
+// edit is undone: the newest file is always the one on screen); a new file starts afresh. The button stays, for a second
 // copy or a browser that held the download back (Safari on an iPhone always asks first).
-const saved = new Set();
+let savedSig = null;
 function autoSave() {
-  if (S.step !== 3 || !S.out || saved.has(S.out.sig)) return;
-  saved.add(S.out.sig);
+  if (S.step !== 3 || !S.out || savedSig === S.out.sig) return;
+  savedSig = S.out.sig;
   $('#dl').click();
   $('#dlNote').hidden = false;
 }
@@ -1530,7 +1535,8 @@ function wire() {
     S.ui = b.dataset.ui; localStorage.setItem('te.ui', S.ui); t = makeT(S.ui); applyTexts();
   }));
   const drop = $('#drop'), input = $('#file');
-  input.addEventListener('change', () => onFile(input.files[0]));
+  // (the input forgets the file, so the same one picked again is a new pick)
+  input.addEventListener('change', () => { const f = input.files[0]; input.value = ''; onFile(f); });
   drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); onFile(e.dataTransfer.files[0]); });

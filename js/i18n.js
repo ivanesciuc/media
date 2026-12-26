@@ -29,7 +29,7 @@ export const STR = {
     askLang: 'O Whisper não tem certeza: este trecho é em {lang}?',
     previewH: 'Prévia do vídeo final',
     previewHint: 'Como o vídeo final: só os trechos que ficam, com a voz limpa e o volume nivelado.',
-    previewHintRaw: 'Como o vídeo final: só os trechos que ficam, com o volume nivelado.', // "Limpar a voz" off
+    previewHintRaw: 'Quase como o vídeo final: só os trechos que ficam, com o volume nivelado.', // "Limpar a voz" off
     previewWait: 'A prévia aparece assim que o corte estiver pronto.',
     textHint: 'O que fica no vídeo, em {lang}, aparece aqui enquanto o Whisper ouve. Não precisa corrigir palavras: só o idioma importa. Em vermelho, onde ele não tem certeza se ainda é {lang}: toque, ouça e diga se fica. Ele não para enquanto isso.',
     textHintWords: 'O que fica no vídeo, em {lang}, aparece aqui enquanto o Whisper ouve. O que estiver em vermelho é dúvida: toque para resolver. Ele não para enquanto isso.',
@@ -144,7 +144,7 @@ export const STR = {
     askLang: 'Whisper isn\'t sure: is this part in {lang}?',
     previewH: 'Preview of the final video',
     previewHint: 'As the final video: only the parts that stay, with the voice cleaned up and the volume levelled.',
-    previewHintRaw: 'As the final video: only the parts that stay, with the volume levelled.',
+    previewHintRaw: 'Close to the final video: only the parts that stay, with the volume levelled.',
     previewWait: 'The preview shows up as soon as the cut is ready.',
     textHint: 'What stays in the video, in {lang}, shows up here while Whisper listens. No need to fix words: only the language matters. In red, where it isn\'t sure the speech is still {lang}: tap, listen and say whether it stays. Whisper keeps going meanwhile.',
     textHintWords: 'What stays in the video, in {lang}, shows up here while Whisper listens. Anything in red is a doubt: tap it to settle it. Whisper keeps going meanwhile.',
@@ -259,7 +259,7 @@ export const STR = {
     askLang: 'Whisper no está seguro: ¿este tramo está en {lang}?',
     previewH: 'Vista previa del video final',
     previewHint: 'Como el video final: solo los tramos que quedan, con la voz limpia y el volumen nivelado.',
-    previewHintRaw: 'Como el video final: solo los tramos que quedan, con el volumen nivelado.',
+    previewHintRaw: 'Casi como el video final: solo los tramos que quedan, con el volumen nivelado.',
     previewWait: 'La vista previa aparece en cuanto el corte esté listo.',
     textHint: 'Lo que queda en el video, en {lang}, aparece aquí mientras Whisper escucha. No hace falta corregir palabras: solo importa el idioma. En rojo, donde no está seguro de que siga siendo {lang}: tócalo, escucha y di si se queda. Whisper no se detiene mientras tanto.',
     textHintWords: 'Lo que queda en el video, en {lang}, aparece aquí mientras Whisper escucha. Lo que esté en rojo es una duda: tócalo para resolverla. Whisper no se detiene mientras tanto.',
