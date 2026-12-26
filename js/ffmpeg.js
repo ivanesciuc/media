@@ -101,7 +101,9 @@ export const VOICE = 'highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-3,equalizer=f=3
 /**
  * The output soundtrack: every kept segment cut sample-exact (to match the frame-aligned video),
  * 12 ms fades at each join so cuts don't click, the voice chain, then two-pass loudnorm to -14 LUFS
- * and AAC 192k. `segs` = [{s, e}] in source seconds. Returns the .m4a bytes.
+ * and AAC 192k. `segs` = [{s, e, qa?, qb?}] in source seconds; a segment's sound starts at qa and
+ * ends at qb when those are set (the other voice's short sound at an edge, quietEdges). Returns the
+ * .m4a bytes.
  * The cut parts are 16-bit WAV, read in place through the concat demuxer: an hour of kept speech
  * takes about 0.7 GB of ffmpeg's memory that way, against 2.8 GB as float WAV joined into one file.
  */
@@ -120,8 +122,11 @@ export async function masterAudio(file, segs, { voice = true, lufs = -14, onProg
     batch.forEach((sg, j) => {
       const a = sg.s - t0, d = sg.e - sg.s;
       const f = Math.min(0.012, d / 4);
+      // the sound starts at qa and ends at qb when those are set (quietEdges): silent outside them
+      const qa = sg.qa != null ? Math.min(d / 2, Math.max(0, sg.qa - sg.s)) : 0;
+      const qb = sg.qb != null ? Math.max(qa + 2 * f, Math.min(d, sg.qb - sg.s)) : d;
       g.push(`[i${j}]atrim=start_sample=${Math.round(a * 48000)}:end_sample=${Math.round((a + d) * 48000)},asetpts=PTS-STARTPTS,`
-        + `afade=t=in:d=${f.toFixed(4)},afade=t=out:st=${(d - f).toFixed(4)}:d=${f.toFixed(4)}[o${j}]`);
+        + `afade=t=in:st=${qa.toFixed(4)}:d=${f.toFixed(4)},afade=t=out:st=${(qb - f).toFixed(4)}:d=${f.toFixed(4)}[o${j}]`);
     });
     g.push(`${batch.map((_, j) => `[o${j}]`).join('')}concat=n=${batch.length}:v=0:a=1[out]`);
     const name = `/part${k}.wav`;

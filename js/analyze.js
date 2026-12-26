@@ -124,6 +124,10 @@ export const EDGE = {
   SNAP: 0.4,   // an end moves past its last word's tail to the next voice's start, when that is this close (s)
   RISE: 6,     // ... a start: the sound rising this many dB out of the quiet after the tail
   OVER: 4,     // ... to a level at least this far over the noise floor (dB)
+  DIP: 0.3,    // an end into the other voice in the middle of a sound moves to the quietest moment this close (s)
+  DROP: 4,     // ... when that is this much quieter (dB)
+  FRAG: 0.35,  // a sound this close to a stretch's edge, apart from the rest by a dip, is faded out (s)
+  DEEP: 5,     // ... a dip this much under that sound (dB)
 };
 
 /** After an end at x: the moment just before the next voice starts, when the sound first falls into
@@ -144,13 +148,25 @@ export function nextOnset(db, x, lim, floor = floorOf(db)) {
   return x;
 }
 
+/** Where an end at x in the middle of a sound goes: the quietest moment within `lim` s, when that is
+ *  at least `drop` dB quieter (10 ms frames, smoothed over 30 ms); else x. */
+export function nextDip(db, x, lim, drop) {
+  const F = 100, f0 = Math.round(x * F), f1 = Math.min(db.length - 2, Math.round((x + lim) * F));
+  if (f0 < 1 || f0 >= db.length - 1) return x;
+  const sm = k => (db[k - 1] + db[k] + db[k + 1]) / 3;
+  let mn = sm(f0), fm = f0;
+  for (let k = f0 + 1; k <= f1; k++) if (sm(k) < mn) { mn = sm(k); fm = k; }
+  return sm(f0) - mn >= drop ? fm / F : x;
+}
+
 /**
  * The edges of the blocks, moved outwards (never inwards) so that the kept language's first and last
  * words stay whole, also where the other voice speaks over them:
  * - a hand-off the voices traced (voices.js, edgeReach): as far as the kept voice is heard;
  * - a hand-off with no pause and no trace (`join`): EDGE.LEAN into the other voice;
  * - an end with speech after it: past the tail of the last word, up to the next voice's start
- *   (nextOnset).
+ *   (nextOnset);
+ * - an end into the other voice that is still in the middle of a sound: on to the next dip (nextDip).
  * Never past the far edge of the piece next to it. Blocks that come to touch are joined.
  * `opt`: `reach` (findVoices' `reach`, for these pieces), `db` (the 10 ms energy curve, segment.js).
  */
@@ -171,7 +187,14 @@ export function placeEdges(blocks, pieces, opt = {}) {
     }
     // also after the voices' reach: the kept voice's last word can fade on past where its print
     // stops winning (on the test sermon this kept the end of three phrases whole)
-    if (next && db?.length) b.e = Math.min(next.e, Math.max(b.e, nextOnset(db, b.e, EDGE.SNAP)));
+    if (next && db?.length) {
+      const on = nextOnset(db, b.e, EDGE.SNAP);
+      if (on > b.e) b.e = Math.min(next.e, on);
+      // no quiet before the other voice: an end into it that is still in the middle of a sound goes
+      // on to the next dip, so the kept voice's last syllable under the other voice's first one
+      // stays whole, and the cut falls between two sounds instead of slicing one
+      else if (b.hardEnd) b.e = Math.min(next.e, nextDip(db, b.e, EDGE.DIP, EDGE.DROP));
+    }
   }
   // blocks that touch, or have nothing left out between them (no piece that isn't kept), are joined
   const kept = new Set(blocks.flatMap(b => b.pieces));
@@ -215,14 +238,62 @@ export function applyEdits(blocks, edits, minLen = 0.12) {
   return segs.filter(g => g.e - g.s >= minLen);
 }
 
-/** Output timeline: each block starts where the previous one ended, frame-aligned at `fps`. */
+/** Output timeline: each block starts where the previous one ended, frame-aligned at `fps`. Keeps
+ *  the blocks' `qa` and `qb` (quietEdges). */
 export function timeline(blocks, fps = 30) {
   let t = 0;
   return blocks.map(b => {
     const frames = Math.max(1, Math.round((b.e - b.s) * fps));
     const seg = { s: b.s, e: b.s + frames / fps, frames, t0: t };
+    if (b.qa != null) seg.qa = b.qa;
+    if (b.qb != null && b.qb < seg.e) seg.qb = b.qb;
     t += frames / fps;
     return seg;
+  });
+}
+
+/**
+ * The sound at the two edges of each stretch: a short sound within EDGE.FRAG of an edge, apart from
+ * the rest by a dip of EDGE.DEEP, is faded out, and the picture stays. Those are the other voice's
+ * first syllable or breath at an end, and its last syllable at a start: most of it in a piece that
+ * isn't kept, and none of it in the kept voice's own speech (its pieces, and as far as the voices
+ * traced it across a hand-off, `reach`).
+ * `keep` are the pieces' flags, `db` the 10 ms energy curve. Returns the stretches, those with such
+ * a sound with `qa` (the sound starts there) or `qb` (it ends there).
+ */
+export function quietEdges(segs, pieces, keep, opt = {}) {
+  const db = opt.db, reach = opt.reach || {};
+  if (!db?.length || !pieces?.length) return segs;
+  const own = [];
+  pieces.forEach((p, i) => { if (keep[i]) own.push([Math.min(p.s, reach[i - 1]?.back ?? p.s), Math.max(p.e, reach[i]?.fwd ?? p.e)]); });
+  const mine = (a, b) => own.some(([s, e]) => s < b && e > a);
+  // and it is heard in a piece that isn't kept, for the most part
+  const theirs = (a, b) => pieces.reduce((t, p, i) => t + (keep[i] ? 0 : Math.max(0, Math.min(b, p.e) - Math.max(a, p.s))), 0) >= 0.5 * (b - a);
+  const F = 100, n = db.length, floor = floorOf(db);
+  const sm = k => (db[Math.max(0, k - 1)] + db[k] + db[Math.min(n - 1, k + 1)]) / 3;
+  // from the edge inwards: the frame where the sound there has fallen EDGE.DEEP under its peak
+  const apart = (from, to, dir) => {
+    let peak = -Infinity;
+    for (let k = from; dir > 0 ? k <= to : k >= to; k += dir) {
+      const v = sm(k);
+      if (v > peak) peak = v;
+      if (peak >= floor + EDGE.OVER && peak - v >= EDGE.DEEP) {
+        // on through the dip to where it is lowest: the fade sits in the quiet
+        let j = k;
+        while (dir > 0 ? j < to && sm(j + dir) < sm(j) : j > to && sm(j + dir) < sm(j)) j += dir;
+        return j;
+      }
+    }
+    return null;
+  };
+  return segs.map(g => {
+    const fs = Math.ceil(g.s * F), fe = Math.floor(g.e * F) - 1, w = Math.round(EDGE.FRAG * F);
+    if (fe - fs < 3 * w) return g;
+    const o = { ...g };
+    const a = apart(fs, fs + w, 1), b = apart(fe, fe - w, -1);
+    if (a != null && !mine(g.s, a / F) && theirs(g.s, a / F)) o.qa = a / F;
+    if (b != null && !mine((b + 1) / F, g.e) && theirs((b + 1) / F, g.e)) o.qb = (b + 1) / F;
+    return o;
   });
 }
 

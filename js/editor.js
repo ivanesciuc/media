@@ -110,6 +110,21 @@ function playFrom(el, t, quiet) {
 // a media fragment makes Safari on iPhone show the first frame before anything plays
 const firstFrame = u => (u && !u.includes('#') ? u + '#t=0.001' : u);
 
+/**
+ * Calls `pause()` once a player is scrolled out of sight: less than a third of each of `boxes` left
+ * between the bar at the top and the one at the bottom (it went on playing, unseen, under the other
+ * video). The original's boxes are its picture and its timeline: it plays on while either is seen.
+ */
+export function pauseHidden(boxes, pause) {
+  if (typeof IntersectionObserver === 'undefined') return;
+  const seen = new Map(boxes.map(b => [b, true]));
+  const io = new IntersectionObserver(es => {
+    for (const e of es) seen.set(e.target, e.intersectionRatio >= 0.34);
+    if (![...seen.values()].some(Boolean)) pause();
+  }, { rootMargin: '-72px 0px -96px 0px', threshold: [0, 0.34] });
+  for (const b of boxes) io.observe(b);
+}
+
 export function createEditor(api) {
   const $ = id => document.getElementById(id);
   const v = $('edVideo'), track = $('edTrack'), inner = $('edInner'), cv = $('edCanvas'), ov = $('edOver');
@@ -658,6 +673,7 @@ export function createEditor(api) {
   const vclock = frameClock(v);
   const keepUp = () => { if (!v.paused && !raf) raf = requestAnimationFrame(tick); };
   v.addEventListener('play', () => { preview.pause(); playBtn(); keepUp(); });
+  pauseHidden([v.parentElement, track], () => { if (!v.paused) v.pause(); });
   // if the loop above ever stops while the video plays, these start it again
   v.addEventListener('playing', keepUp);
   v.addEventListener('timeupdate', keepUp);
@@ -747,18 +763,22 @@ export function createEditor(api) {
     }
     const frames = (g, R) => Math.max(1, Math.round((g.e - g.s) * R));
     /** Frames [f0, f1) of stretch g (M frames at the context's rate R), from the 24 kHz copy, with the
-     *  fades at its two ends. The copy is read between its samples (Catmull-Rom) when R is another
+     *  fades at its two ends (or at its qa and qb, silent outside them). The copy is read between its samples (Catmull-Rom) when R is another
      *  rate: resampled here, each buffer starts on a frame of its own and the next one carries on. */
     function chunk(pcm, g, M, f0, f1, R) {
       const buf = ac.createBuffer(1, f1 - f0, R), x = buf.getChannelData(0), D = pcm.data, L = D.length - 1;
       const a = g.s * pcm.rate, step = ((g.e - g.s) * pcm.rate) / M, F = Math.max(1, Math.min(Math.round(FADE * R), M >> 2));
+      // silent before qa and after qb, when those are set (the other voice's short sound at an edge)
+      const at = q => Math.round(((q - g.s) / (g.e - g.s)) * M);
+      const fa = g.qa != null ? Math.min(M >> 1, Math.max(0, at(g.qa))) : 0, fb = g.qb != null ? Math.max(fa + 2 * F, Math.min(M, at(g.qb))) : M;
       const y = i => (i >= 0 && i <= L ? D[i] : 0);
       for (let f = f0; f < f1; f++) {
+        if (f < fa || f >= fb) { x[f - f0] = 0; continue; }
         const p = a + f * step, i = Math.floor(p), u = p - i;
         const y0 = y(i - 1), y1 = y(i), y2 = y(i + 1), y3 = y(i + 2);
         let s = y1 + 0.5 * u * (y2 - y0 + u * (2 * y0 - 5 * y1 + 4 * y2 - y3 + u * (3 * (y1 - y2) + y3 - y0)));
-        if (f < F) s *= (f + 0.5) / F;
-        if (f >= M - F) s *= (M - f - 0.5) / F;
+        if (f < fa + F) s *= (f - fa + 0.5) / F;
+        if (f >= fb - F) s *= (fb - f - 0.5) / F;
         x[f - f0] = s / 32768;
       }
       return buf;
@@ -847,7 +867,7 @@ export function createEditor(api) {
      *  and what follows is scheduled again; else the sound starts again from the same moment. */
     function moved() {
       const s = ses;
-      window.__pvLog?.push({ moved: ac.currentTime, P: P.map(g => ({ s: g.s, e: g.e })) });
+      window.__pvLog?.push({ moved: ac.currentTime, P: P.map(g => ({ s: g.s, e: g.e, qa: g.qa, qb: g.qb })) });
       if (!s?.armed) { if (s) begin(outOf(s.src) ?? 0); return; }
       const R = ac.sampleRate, soon = (ac.currentTime + 0.03) * R;
       const keep = s.items.filter(it => it.at < soon);
@@ -1049,7 +1069,7 @@ export function createEditor(api) {
       // stretches that touch play as one
       for (const g of [...S].sort((a, b) => a.s - b.s)) {
         const l = P.at(-1);
-        if (l && g.s - l.e < 0.002) l.e = Math.max(l.e, g.e); else if (g.e - g.s > 0.002) P.push({ s: g.s, e: g.e });
+        if (l && g.s - l.e < 0.002) { l.e = Math.max(l.e, g.e); l.qb = g.qb; } else if (g.e - g.s > 0.002) P.push({ s: g.s, e: g.e, qa: g.qa, qb: g.qb });
       }
       let acc = 0;
       for (const g of P) { g.t0 = acc; acc += g.e - g.s; }
@@ -1057,7 +1077,7 @@ export function createEditor(api) {
       Q = [];
       for (const g of P) { const l = Q.at(-1); if (l && g.s - l.e < JOIN) l.e = g.e; else Q.push({ s: g.s, e: g.e, t0: g.t0 }); }
       $('outPrev').classList.toggle('empty', !P.length);
-      const same = P.length === old.length && P.every((g, i) => Math.abs(g.s - old[i].s) < 1e-4 && Math.abs(g.e - old[i].e) < 1e-4);
+      const same = P.length === old.length && P.every((g, i) => Math.abs(g.s - old[i].s) < 1e-4 && Math.abs(g.e - old[i].e) < 1e-4 && g.qa === old[i].qa && g.qb === old[i].qb);
       if (!same) {
         if (!P.length) stop(0);
         else if (on && mode === 'wa') moved();
@@ -1116,6 +1136,7 @@ export function createEditor(api) {
     }
     // a tab put away stops the preview (its timers slow down, and the sound would break up)
     document.addEventListener('visibilitychange', () => { if (document.hidden && on) stop(); });
+    pauseHidden([A0.parentElement], () => { if (on) stop(); });
     const each = f => { for (const el of els) f(el); };
     return {
       set, pause: () => { if (on) stop(); },

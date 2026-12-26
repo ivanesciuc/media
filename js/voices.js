@@ -29,7 +29,11 @@ export const V = {
   SHARE: 0.7,    // ... and this share of the speech has a clear voice (in a real video nearly all)
   NAME: 0.8,     // a voice is named a language when that much of its sure speech is in it
   NAMEN: 3,      // ... from at least this many sure pieces
-  BOTH: 0.3,     // a piece about this close to two voices of different languages, and to neither
+  RNAME: 0.6,    // or, when that names fewer than two languages: the voice that leans the most to one
+                 // language and the voice that leans the most to the other are named so, when this
+                 // much of each one's sure speech is in its language
+  RGAP: 1,       // ... and their leanings (mean signed margin, calibrate's scale) are this far apart
+  BOTH: 0.25,    // a piece about this close to two voices of different languages, and to neither
                  // clearly more, has both at once (one over the other): it is kept, whichever is
   HAND: 0.1,     // a hand-off: two pieces of different voices with less than this between them (s),
                  // where one can start before the other ends
@@ -270,20 +274,36 @@ export function voiceLangs(pieces, cal, vo) {
   if (!vo || cal.langs.length < 2) return null;
   if (!real(vo.check)) return { on: false, check: vo.check };
   const dur = pieces.map(p => p.e - p.s);
-  const names = vo.voices.map((v, k) => {
+  const [A, B] = cal.langs;
+  // each voice's sure speech in each language, and how it leans over all its pieces, sure or not
+  const st = vo.voices.map((v, k) => {
     const tally = {};
-    let n = 0;
+    let n = 0, lean = 0, w = 0;
     vo.info.forEach((x, i) => {
       const it = cal.items[i];
-      if (x.v !== k || it.unsure) return;
+      if (x.v !== k) return;
+      w += dur[i]; lean += dur[i] * (it.lang === A ? 1 : it.lang === B ? -1 : 0) * Math.min(2, it.margin);
+      if (it.unsure) return;
       tally[it.lang] = (tally[it.lang] || 0) + dur[i];
       n++;
     });
     const tot = Object.values(tally).reduce((a, b) => a + b, 0);
-    const [lang, t] = Object.entries(tally).sort((a, b) => b[1] - a[1])[0] || [null, 0];
-    if (n < V.NAMEN || !tot) return null;
-    return t / tot >= V.NAME ? lang : 'mixed';
+    return { tally, n, tot, lean: w ? lean / w : 0, of: l => (tot ? (tally[l] || 0) / tot : 0) };
   });
+  const names = st.map(s => {
+    const [lang, t] = Object.entries(s.tally).sort((a, b) => b[1] - a[1])[0] || [null, 0];
+    if (s.n < V.NAMEN || !s.tot) return null;
+    return t / s.tot >= V.NAME ? lang : 'mixed';
+  });
+  if (new Set(names.filter(l => l && l !== 'mixed')).size < 2) {
+    // Whisper is often wrong on one speaker (a small model, an accent, the interpreter heard under
+    // them): name the two voices that lean the most apart, when each is still mostly its language
+    const ok = st.map((s, k) => k).filter(k => st[k].n >= V.NAMEN);
+    if (ok.length >= 2) {
+      const a = ok.reduce((m, k) => (st[k].lean > st[m].lean ? k : m)), b = ok.reduce((m, k) => (st[k].lean < st[m].lean ? k : m));
+      if (st[a].lean - st[b].lean >= V.RGAP && st[a].of(A) >= V.RNAME && st[b].of(B) >= V.RNAME) { names[a] = A; names[b] = B; }
+    }
+  }
   const named = [...new Set(names.filter(l => l && l !== 'mixed'))];
   if (named.length < 2) return { on: false, names };
   // how often a sure piece's language is its voice's (the check that the voices go with the languages)

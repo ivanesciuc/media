@@ -17,9 +17,9 @@
 // word-by-word review of the text is kept for later behind ?review=words (docs/word-review.md).
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
-import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, timeline, weakGroups } from './analyze.js';
+import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, quietEdges, timeline, weakGroups } from './analyze.js';
 import { voiceLangs } from './voices.js';
-import { createEditor } from './editor.js';
+import { createEditor, pauseHidden } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
 import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
 import { createProgress, STAGE_OF } from './progress.js';
@@ -1048,9 +1048,11 @@ function editorApi() {
 const autoBlocks = () => placeEdges(buildBlocks(S.pieces, keepFlags(), { duration: S.duration }), S.pieces,
   { reach: S.vo?.reach, db: S.db });
 
-/** What stays, as source-time stretches: the automatic cut, with the user's own edits on top. */
+/** What stays, as source-time stretches: the automatic cut, with the user's own edits on top; with
+ *  the voice clean-up on, a short sound of the other voice at an edge is faded out (quietEdges). */
 function blocksNow() {
-  return applyEdits(autoBlocks(), S.ops);
+  const segs = applyEdits(autoBlocks(), S.ops);
+  return S.voice ? quietEdges(segs, S.pieces, keepFlags(), { reach: S.vo?.reach, db: S.db }) : segs;
 }
 
 /** Output segments for the current state. */
@@ -1094,7 +1096,7 @@ const resOpts = () => [1080, 720].map(r => ({ r, ...outSize(r) })).filter((o, i,
 
 /** What a video is made from: the cut's stretches, the language, the size and the voice option. A
  *  video made from anything else is not the cut as it is now, and is never offered. */
-const sigOf = c => { const { W, H } = outSize(S.res); return JSON.stringify([S.file?.name, S.file?.size, S.keep, W, H, S.voice, c.segs.map(g => [g.s, g.e, g.frames])]); };
+const sigOf = c => { const { W, H } = outSize(S.res); return JSON.stringify([S.file?.name, S.file?.size, S.keep, W, H, S.voice, c.segs.map(g => [g.s, g.e, g.frames, g.qa, g.qb])]); };
 const sigNow = () => (ready() && S.src ? sigOf(cut()) : null);
 
 /** The video made before goes: its address, its file in the site's storage and its player. */
@@ -1133,8 +1135,11 @@ function renderSummary() {
 
 /** A change of size or voice option on the export step: the video made before is not this one. */
 function setOpt(o) {
+  const was = S.voice;
   Object.assign(S, o);
   $('#voice').checked = S.voice;
+  // the voice clean-up also fades the other voice's short sounds at the edges: the preview follows
+  if (S.voice !== was && ready()) editor?.update();
   exportUI();
 }
 
@@ -1278,4 +1283,6 @@ else {
   send({ type: 'load', device: DEVICE, size: SIZE }).catch(e => console.warn('speech', e));
   ffmpegLoad().catch(e => console.warn('ffmpeg', e));
 }
+// the finished video pauses too once it is scrolled out of sight
+{ const v = $('#outVideo'); pauseHidden([v], () => { if (!v.paused) v.pause(); }); }
 window.__te = S; window.__blocks = () => (S.cutReady && S.pieces ? blocksNow() : []); // for tests

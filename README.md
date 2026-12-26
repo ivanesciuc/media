@@ -60,7 +60,9 @@ closed or reloaded.
    preview's sound is the kept stretches sample for sample, with no gap at the joins. On an iPhone
    older than iOS 16.4 (Web Audio there is silent with the ringer off) one video plays with its own
    sound and seeks at each join: it can pause for a moment there, but repeats nothing. The volume
-   levelling and the voice cleanup are left for the MP4.
+   levelling and the voice cleanup are left for the MP4. A video scrolled out of sight (less than a
+   third of it left on screen) pauses: the preview, the finished MP4, and the original above once
+   both its picture and its timeline are out of sight.
 
    Both players read where the video is from the frames it shows (`requestVideoFrameCallback`)
    and only seek once a video has a frame. Safari on iPhone, asked to seek before that, can leave
@@ -88,9 +90,25 @@ closed or reloaded.
      on under the other voice where they overlap, and covers a change of voice placed a little
      late. A hand-off into the kept language starts 0.05 s earlier still (a soft first consonant);
    - after the last word of a stretch, past its tail (the sound falling into the quiet) up to just
-     before the next voice starts, when that is within 0.4 s (a rise of 6 dB out of the quiet).
+     before the next voice starts, when that is within 0.4 s (a rise of 6 dB out of the quiet);
+   - an end into the other voice that is still in the middle of a sound goes on to the next dip,
+     when one comes within 0.3 s that is 4 dB quieter: the kept voice's last syllable under the
+     other voice's first one stays whole, and the cut falls between two sounds instead of slicing
+     one.
    - a short stretch of the other voice (1.5 s or less) in the middle of one piece of the kept
      voice, with no pause either side, stays: the kept voice most likely went on under it.
+
+   **The other voice's short sounds at the edges.** The interpreter's breath or first syllable just
+   before an end, or the last syllable of what they said just after a start, is faded out of the
+   sound (in the preview and in the MP4), and the picture stays as it is. That is a short sound
+   (0.35 s or less from the edge) set apart from the rest by a dip of 5 dB, most of it in a piece
+   that isn't kept, and none of it in the kept voice's own speech (its pieces, and as far as its
+   reach was traced). It works on the edges the user moves too, and it is part of *Clean up the
+   voice* (*Limpar a voz*) on the last step: with that turned off, nothing is faded. A sound that runs straight into
+   the kept voice, with no dip between them, stays: it can't be taken out without part of the
+   kept word. On the 94 s test sermon this finds, in the user's own cut, the three ends where an
+   interpreter's sound was left (12.4 s, 68.2 s, 72.2 s) and one more of 0.08 s; on the
+   automatic cut it finds none, since its edges already fall in the dips.
 
    Measured against a cut the user made by hand of the 55 s test sermon (keeping Portuguese; on
    audible time, silence left out), the Portuguese cut away went from 3.2 s to 1.1 s (half of what
@@ -99,8 +117,15 @@ closed or reloaded.
    *-que essa era*) are now whole. On harder cases made from the two test videos (12 cases:
    hand-offs with no pause, half a second of overlap, Portuguese 4 dB louder, a second of
    Portuguese over the English), against the same cut with the pieces' own edges, the kept
-   language cut away went from 4.1 s to 3.3 s keeping Portuguese and from 9.3 s to 3.0 s keeping
-   English, with about 0.8 s more of the other language left in per minute.
+   language cut away went from 4.1 s to 2.6 s keeping Portuguese and from 6.8 s to 3.3 s keeping
+   English, with about 0.5 s and 0.8 s more of the other language left in per minute.
+
+   Against the user's own cut of a second sermon (94 s, keeping Portuguese), the Portuguese cut
+   away went from 2.3 s to 1.0 s (0.4 s of it is the English the video opens with, which the user
+   kept), for 1.0 s more of English; where Whisper base (phones) got the preacher's language wrong
+   (see *Voices*), from 8.2 s to 2.1 s. Leaving in a little of the other language is the side Media
+   errs on: it is easy to cut in an editing app, and a word cut away here can't be put back
+   there.
 
    **Voices.** Before the languages are looked for, Media finds who speaks when (WeSpeaker, a
    6.7 MB voice model; 5–15 s for a minute of video on a phone). The speech is cut into stretches
@@ -111,8 +136,12 @@ closed or reloaded.
    windows clearly differ and each part, heard whole, is clearly one of the voices (parts of 0.6 s
    or more). Then Whisper names the voices: a voice whose sure pieces are 80% or more in one
    language speaks that language, and a voice heard in both (one person speaking both languages)
-   is left out. The voices are used only when they are real: each stretch nearer its own voice
-   (made without it) than any other in 80% or more of cases, the voices well apart, and a clear
+   is left out. When that names fewer than two languages, the voice that leans the most to one
+   language and the one that leans the most to the other are named so, if each is still 60% or
+   more its language: Whisper base, on a phone, can be wrong on one speaker (on the 94 s sermon
+   it heard only 71% of the preacher's sure pieces as Portuguese; with no voices named, 8 s of
+   Portuguese were cut). The voices are used only when they are real: each stretch nearer its own
+   voice (made without it) than any other in 80% or more of cases, the voices well apart, and a clear
    voice on 70% or more of the speech. A clear voice then decides its pieces' language. The bar
    above the timeline says *2 voices, one per language*. With voice prints made at random, 500
    times, the voices switched themselves off every time; without them, the hand-offs get a lean
@@ -140,7 +169,7 @@ closed or reloaded.
 | `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
 | `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made | worker (wasm) |
 | `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, traces each voice's reach across the hand-offs, checks that the voices are real (`findVoices`, `edgeReach`, worker); names each voice's language and lets a clear voice decide, or marks two voices at once (`voiceLangs`, page) | worker, page |
-| `js/analyze.js` | calibrates the language scores on the video itself, builds the cut and places its edges outwards so the kept language's words stay whole (`buildBlocks`, `bridge`, `placeEdges`) | page |
+| `js/analyze.js` | calibrates the language scores on the video itself, builds the cut and places its edges outwards so the kept language's words stay whole (`buildBlocks`, `bridge`, `placeEdges`), and fades out the other voice's short sounds at the edges (`quietEdges`) | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
 | `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output size (the source's own shape) and the frame drawn at that size | page |
