@@ -161,13 +161,14 @@ closed or reloaded.
    frame chosen so that all the frames fit their prints best, with a small cost for each change of
    voice; a piece is split where the frames' voice changes (parts of 0.4 s or more). This pass found
    most of what the first one missed where the two speak at once. It takes five prints a second
-   of speech, so it hears again only the stretches that need it (where for at least a fifth of
-   the time no voice is clear or the voice changes; below that, hearing a stretch again changed
-   nothing on the test sermons), and at most 1,500 frames in all, given to the stretches that need
-   them most, each at full detail. On a 15-minute sermon (the 55 s one sixteen times over) that
-   cut better than hearing every stretch again, in a third less time: about 1 s of the
-   preacher's speech cut away and 0.6 s of the interpreter's left in for each 55 s. The same
-   frames spread thinner over the whole sermon were tried and were worse than none.
+   of speech, so it keeps to 1,500 frames in all: a sermon of up to about 5 minutes is heard
+   again whole; on a longer one the frames go to the stretches that need them most (the most of
+   their time no voice is clear, then the most changes of voice), each at full detail. On a
+   15-minute sermon (the 55 s one sixteen times over) that cut better than hearing every stretch
+   again, with 40% fewer prints: about 1 s of the preacher's speech cut away and 0.6 s of the
+   interpreter's left in for each 55 s. The same frames spread thinner over the whole sermon were
+   tried and were worse than none, and so was skipping the stretches that seemed to need it
+   least: on one test sermon that left two pieces whole and turned who is who around.
 
    **Who is who** comes from the rhythm of the turns: the interpreter starts almost as soon as the
    preacher stops (on the test sermons, mostly under 0.1 s), while the preacher waits a little
