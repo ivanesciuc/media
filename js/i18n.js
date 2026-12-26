@@ -86,7 +86,11 @@ export const STR = {
       encode: 'Este navegador não consegue gerar MP4. Use o Chrome, o Edge ou o Safari atualizados.',
       generic: 'Algo deu errado: {m}',
     },
-    footer: 'Feito por Matheus Ivanesciuc · Livre de direitos autorais',
+    foot: {
+      note: 'Grátis e sem cadastro. Tudo é feito no seu aparelho: o vídeo nunca é enviado para um servidor.',
+      code: 'Código-fonte',
+      credits: 'Créditos e licenças',
+    },
   },
   en: {
     title: 'Media',
@@ -174,7 +178,11 @@ export const STR = {
       encode: "This browser can't make MP4 files. Use an up-to-date Chrome, Edge or Safari.",
       generic: 'Something went wrong: {m}',
     },
-    footer: 'Made by Matheus Ivanesciuc · Free of Copyright',
+    foot: {
+      note: 'Free, no sign-up. Everything runs on your device: your video is never sent to a server.',
+      code: 'Source code',
+      credits: 'Credits and licences',
+    },
   },
   es: {
     title: 'Media',
@@ -262,7 +270,11 @@ export const STR = {
       encode: 'Este navegador no puede generar MP4. Usa Chrome, Edge o Safari actualizados.',
       generic: 'Algo salió mal: {m}',
     },
-    footer: 'Hecho por Matheus Ivanesciuc · Libre de derechos de autor',
+    foot: {
+      note: 'Gratis y sin registro. Todo se hace en tu dispositivo: el video nunca se envía a un servidor.',
+      code: 'Código fuente',
+      credits: 'Créditos y licencias',
+    },
   },
 };
 

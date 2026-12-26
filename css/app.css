@@ -337,6 +337,15 @@ main { position: relative; flex: 1; padding-top: clamp(28px, 4vw, 48px); padding
 .error .detail { display: block; margin-top: 8px; font: 400 12px/1.4 var(--sans); opacity: .75; overflow-wrap: anywhere; }
 
 .foot { border-top: 1px solid var(--line); padding: 28px 0 40px; font: 400 14px/1.6 var(--sans); color: var(--mut); }
+.foot p { margin: 0; }
+.foot-meta { margin-top: 8px; display: flex; flex-wrap: wrap; align-items: center; column-gap: 24px; font-size: 13px; }
+/* the two links stay together on one line, a dot between them */
+.foot-links { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+/* room for the floating status card at the bottom while it shows, so it never covers the footer */
+body:has(#status:not([hidden])) .foot { padding-bottom: 112px; }
+.foot-meta a { display: inline-block; padding: 4px 0; color: inherit; text-decoration: underline; text-decoration-color: var(--line);
+  text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.foot-meta a:hover, .foot-meta a:focus-visible { color: var(--ink); text-decoration-color: currentColor; }
 
 /* ---------------------------------------------------------------- the analysis pop-up (js/progress.js) */
 /* over the review step until the analysis is done. The page under it is dimmed, can't be scrolled
