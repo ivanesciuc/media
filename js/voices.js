@@ -347,3 +347,70 @@ export function voiceLangs(pieces, cal, vo) {
   items.forEach((it, i) => { time[it.lang] = (time[it.lang] ?? 0) + Math.max(0.05, dur[i]) / tot; });
   return { on: true, names, agree, items, changed, time };
 }
+
+/** Who the main speaker is and who interprets, from the turns alone (no words): an interpreter
+ *  waits for each sentence to end and comes in almost at once, while the speaker pauses to think
+ *  and breathe before going on; and each translation is about as long as the sentence just before
+ *  it (the interpreter says the same thing, right after). */
+export const ROLE = {
+  JOIN: 1.0,   // pieces of one voice this close together are one turn (s)
+  MIN: 0.4,    // turns shorter than this are left out of the count (an "amém", a breath) (s)
+  LO: -0.5,    // a gap before a turn counts from this (an overlap) ...
+  HI: 1.5,     // ... up to this (s)
+  W: 0.3,      // the score: the difference of the mean gaps over this (s) ...
+  L: 0.3,      // ... plus the difference of the length pairings over this
+  SURE: 1.5,   // sure when the score is at least this, both clues point the same way, and ...
+  N: 5,        // ... there are at least this many hand-offs each way
+};
+
+const avg = x => (x.length ? x.reduce((a, b) => a + b, 0) / x.length : 0);
+function corr(x, y) {
+  if (x.length < 3) return 0;
+  const mx = avg(x), my = avg(y);
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let k = 0; k < x.length; k++) { sxy += (x[k] - mx) * (y[k] - my); sxx += (x[k] - mx) ** 2; syy += (y[k] - my) ** 2; }
+  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 0;
+}
+
+/**
+ * The main speaker and the interpreter among findVoices()'s voices: the two heard the most. Two
+ * clues, scored together: the main speaker waits longer before going on after the other (the mean
+ * gap before its turns), and the interpreter's turns are as long as the speaker's just before them
+ * (the lengths of each turn and the next correlate, that way round). `sure` when the score is high,
+ * both clues agree and there are enough hand-offs; else the guess still stands, but should be
+ * checked. Who speaks first says nothing: a clip often opens on the interpreter finishing what was
+ * said before it. Returns null with fewer than two voices.
+ */
+export function findRoles(pieces, vo) {
+  if (!vo?.voices || vo.voices.length < 2) return null;
+  const talk = vo.voices.map(() => 0);
+  vo.info.forEach((x, i) => { if (x.v >= 0) talk[x.v] += pieces[i].e - pieces[i].s; });
+  const [a, b] = talk.map((t, k) => [t, k]).sort((x, y) => y[0] - x[0]).map(x => x[1]);
+  if (!talk[b]) return null;
+  // the turns of the two: runs of one voice; very short ones left out, then runs joined again
+  const runs = (list, get) => {
+    const T = [];
+    for (const x of list) {
+      const { v, s, e, d } = get(x), l = T.at(-1);
+      if (l && l.v === v && s - l.e < ROLE.JOIN) { l.e = Math.max(l.e, e); l.d += d; } else T.push({ v, s, e, d });
+    }
+    return T;
+  };
+  const pcs = pieces.map((p, i) => ({ v: vo.info[i].v, s: p.s, e: p.e, d: p.e - p.s })).filter(x => x.v === a || x.v === b);
+  const T = runs(runs(pcs, x => x).filter(t => t.d >= ROLE.MIN), x => x);
+  const gaps = { [a]: [], [b]: [] }, pairs = { [a]: [[], []], [b]: [[], []] };
+  for (let k = 1; k < T.length; k++) {
+    if (T[k].v === T[k - 1].v) continue;
+    gaps[T[k].v].push(Math.min(ROLE.HI, Math.max(ROLE.LO, T[k].s - T[k - 1].e)));
+    // the turn before and this one, as if the one before were the original and this its translation
+    pairs[T[k - 1].v][0].push(T[k - 1].d); pairs[T[k - 1].v][1].push(T[k].d);
+  }
+  const wait = { [a]: avg(gaps[a]), [b]: avg(gaps[b]) };
+  const lead = { [a]: corr(...pairs[a]), [b]: corr(...pairs[b]) };
+  const score = (wait[a] - wait[b]) / ROLE.W + (lead[a] - lead[b]) / ROLE.L;
+  const main = score >= 0 ? a : b, interp = main === a ? b : a;
+  const dw = wait[main] - wait[interp], dl = lead[main] - lead[interp];
+  const enough = gaps[a].length >= ROLE.N && gaps[b].length >= ROLE.N;
+  const sure = enough && Math.abs(score) >= ROLE.SURE && dw > 0 && dl > 0;
+  return { main, interp, sure, score: Math.abs(score), wait: [wait[main], wait[interp]], lead: [lead[main], lead[interp]], turns: T.length, handoffs: [gaps[main].length, gaps[interp].length] };
+}
