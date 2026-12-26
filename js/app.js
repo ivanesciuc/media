@@ -675,8 +675,7 @@ function voicesOnce() {
     try {
       let r;
       for (let n = 1; ; n++) {
-        // (the frame pass over the voices: up to 1,500 frames on a phone, 4,500 on a computer)
-        try { r = await ask({ type: 'voice', id: S.voJob, frames: PHONE ? 1500 : 4500 }, 'voice'); break; } catch (e) {
+        try { r = await ask({ type: 'voice', id: S.voJob }, 'voice'); break; } catch (e) {
           // a worker that stopped, a download that failed or memory that ran out: tried again in a
           // new worker, up to three times in all, after a longer pause each time (on a phone the
           // last on one thread, as in retrying); anything else, and the voices are left out

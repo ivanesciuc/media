@@ -52,8 +52,11 @@ export const V = {
   LHOP: 0.2,     // a frame every this many seconds ...
   LWIN: 0.8,     // ... each a print this long, centred on it (s; shorter at a stretch's edges ...
   LMIN: 0.4,     // ... but never shorter than this; a stretch shorter than this is left as it is)
-  LMAXF: 1500,   // at most this many frames in all (the page asks for more on a computer): on a
-                 // long sermon they go to the stretches that need them most, each heard at full detail
+  LMAXF: 1500,   // at most this many frames in all: on a long sermon they go to the stretches that
+                 // need them most, each heard at full detail (on a 15-minute test sermon this did
+                 // better than hearing every stretch again, and in a third less time)
+  LNEED: 0.2,    // a stretch is heard again only if this much of it, a second, is unclear or a change
+                 // of voice: below it, hearing it again changed nothing on the test sermons
   LTAU: 0.1,     // the cost of a change of voice from one frame to the next (in similarity)
   LPART: 0.4,    // a piece is split where the frames' voice changes, into parts of at least this (s)
   QUIET: 0.16,   // a quiet piece (heard by Silero only) is cut only when its print is nearer the
@@ -217,10 +220,10 @@ export async function relabel(pieces, info, voices, printer, onProgress, opt = {
     const vs = new Set(run.idx.map(i => info[i].v));
     return K >= 2 && run.e - run.s >= V.LMIN && (vs.size > 1 || vs.has(-1));
   };
-  // at most `frames` frames in all (opt.frames, else V.LMAXF): on a long sermon they go to the
-  // stretches that need them most (the most of their time no voice is clear for, then the most
-  // changes of voice a second), each heard at full detail; the others stay as they are (frames
-  // further apart all over were tried, and were worse than none)
+  // at most `frames` frames in all (opt.frames, else V.LMAXF): they go to the stretches that need
+  // them most (the most of their time no voice is clear for, then the most changes of voice a
+  // second), each heard at full detail; the others stay as they are (frames further apart all
+  // over were tried, and were worse than none)
   const need = run => {
     let unclear = 0, changes = 0;
     run.idx.forEach((i, j) => {
@@ -231,7 +234,9 @@ export async function relabel(pieces, info, voices, printer, onProgress, opt = {
   };
   const budget = opt.frames ?? V.LMAXF, chosen = new Set();
   let used = 0;
-  for (const c of runs.filter(mixed).map(run => ({ run, n: Math.ceil((run.e - run.s) / V.LHOP), q: need(run) })).sort((x, y) => y.q - x.q)) {
+  const cands = runs.filter(mixed).map(run => ({ run, n: Math.ceil((run.e - run.s) / V.LHOP), q: need(run) })).sort((x, y) => y.q - x.q);
+  for (const c of cands) {
+    if (c.q < V.LNEED) break;
     if (used + c.n <= budget) { chosen.add(c.run); used += c.n; }
   }
   const frames = [];

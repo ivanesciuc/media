@@ -160,14 +160,14 @@ closed or reloaded.
    clear for) is heard again frame by frame: a print of 0.8 s every 0.2 s, and the voice of each
    frame chosen so that all the frames fit their prints best, with a small cost for each change of
    voice; a piece is split where the frames' voice changes (parts of 0.4 s or more). This pass found
-   most of what the first one missed where the two speak at once. It takes about five prints a
-   second of speech, so it keeps to 4,500 frames on a computer and 1,500 on a phone: on a long
-   sermon they go to the stretches that need them most (the most of their time no voice is clear
-   for, then the most changes of voice), each heard at full detail. On a 15-minute sermon (the
-   55 s one sixteen times over) the cut is as good as on the short one, about 1 s of the
-   preacher's speech cut away and 1 s of the interpreter's left in for each 55 s, with either
-   budget; the same frames spread thinner over the whole sermon were tried and were worse than
-   none.
+   most of what the first one missed where the two speak at once. It takes five prints a second
+   of speech, so it hears again only the stretches that need it (where for at least a fifth of
+   the time no voice is clear or the voice changes; below that, hearing a stretch again changed
+   nothing on the test sermons), and at most 1,500 frames in all, given to the stretches that need
+   them most, each at full detail. On a 15-minute sermon (the 55 s one sixteen times over) that
+   cut better than hearing every stretch again, in a third less time: about 1 s of the
+   preacher's speech cut away and 0.6 s of the interpreter's left in for each 55 s. The same
+   frames spread thinner over the whole sermon were tried and were worse than none.
 
    **Who is who** comes from the rhythm of the turns: the interpreter starts almost as soon as the
    preacher stops (on the test sermons, mostly under 0.1 s), while the preacher waits a little
@@ -257,19 +257,20 @@ tablets the page:
 - streams the output into a file instead of memory (Safari 26 and later);
 - keeps the screen on while it works (the page must stay open and in front).
 
-Tested in Playwright's WebKit with an iPhone profile and its memory capped at 2 GB: a 55-second
-and a 44-second video went through to the finished MP4 under the cap (the cut ready 20–30 s after
-the file is in, on a computer imitating the phone), and a 15-minute video in an earlier release.
-With the speech worker made to crash at each stage (five crashes in one run, one of them as the
-MP4 starts) the 55-second video gave the same cut and the same MP4, and the transcript still
-finished. A second video dropped in while the first is still being analysed gets the same cut as
-on its own. The whole flow (the pop-up's stages and percentage, the bar at the bottom, the
-browser's back and forward, an edit after the download making a new MP4 by itself, the size of
-the output) is tested in WebKit and Chromium in Portuguese, English and Spanish, and the review
-step's tools (split, keep / cut a part, a tap on a language and their undo) in both. The
-preview's sound is recorded and compared with the cut, sample for sample, in Chromium and WebKit
-(whole, paused and resumed, sought, the cut changed while it plays, very short stretches, and
-Safari's slow and hanging seeks imitated), as is the picture: no frame of a cut part is shown.
+Tested in Playwright's WebKit with an iPhone profile (WebKit is the engine of Safari) and in
+Chromium, with the models served from a local copy. The cut by person went through to the finished
+MP4 on the four test sermons (44, 55, 46 and 94 s) and a 4-minute one, in Portuguese, English and
+Spanish; on the 46-second one every English line of the preacher is in the MP4. On a computer the
+who card is up 41–45 s after a 94-second video is in, and the MP4 is done at 69–73 s, against
+71–72 s and 104–105 s for the cut by language before it (which also downloaded 246 MB of Whisper
+the first time). A 4-minute video takes 70–72 s and 128–133 s (before: 137–139 s and 203–210 s),
+and a 15-minute one about 2¾ and 6½ minutes. A worker made to crash, a voice model that fails to
+download (three tries, then the cut by language), a second video dropped in while the first is
+analysed, a video with no speech and one with no sound each have their own test, as do the
+samples on the who card in WebKit (one after the other, and the WAV way of older iPhones).
+Earlier releases were also tested under a 2 GB memory cap, with the browser's back and forward,
+an edit after the download, the review step's tools, and the preview's sound and picture compared
+with the cut, sample for sample.
 
 **Browsers:** tested in Chrome on a computer (Edge and Brave use the same engine) and in WebKit,
 the engine of Safari, on an iPhone profile. Firefox 130+ has the features it needs (WebCodecs,
