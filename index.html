@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Media · corte por idioma</title>
-<meta name="description" content="Corte vídeos traduzidos por idioma, direto no navegador. Cut interpreted videos down to one language, right in your browser.">
+<title>Media · remove o intérprete</title>
+<meta name="description" content="Tire a voz do intérprete de pregações traduzidas, direto no navegador. Take the interpreter out of interpreted sermons, right in your browser.">
 <meta name="theme-color" content="#F2F5F0">
 <meta name="color-scheme" content="light">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<meta property="og:title" content="Media · corte por idioma">
-<meta property="og:description" content="Hey Media Team, qual language quieres? Envie a pregação traduzida e baixe só o idioma que você quer.">
+<meta property="og:title" content="Media · remove o intérprete">
+<meta property="og:description" content="Hey Media Team, who se queda no vídeo? Envie a pregação com intérprete e baixe o vídeo só com a voz do pregador.">
 <meta property="og:image" content="https://ivanesciuc.github.io/media/assets/og.png">
 <meta property="og:url" content="https://ivanesciuc.github.io/media/">
 <meta property="og:type" content="website">
@@ -102,11 +102,35 @@
     </div>
   </section>
 
-  <!-- 02 languages: which ones the video has, then which one stays -->
+  <!-- 02 who's who: is this the preacher's voice? (the language fallback: which languages the
+       video has, then which one stays) -->
   <section class="step" data-step="1" hidden>
     <p class="k" data-kicker></p>
     <div class="filecard" id="filecard"></div>
-    <div id="q1">
+    <div id="who">
+      <h2 class="big-h" id="whoQ" data-t="who.q" tabindex="-1"></h2>
+      <p class="lede" data-t="who.hint"></p>
+      <div class="who-card">
+        <p class="who-note" id="whoNote" role="note" data-t="who.unsure" hidden></p>
+        <button class="who-play" id="whoMain" type="button" aria-pressed="false" disabled>
+          <span class="wp-ic"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></svg></span>
+          <span class="wp-t"><b data-t="who.main"></b><small></small></span>
+          <i class="wp-bar" aria-hidden="true"></i>
+        </button>
+        <button class="who-play sub" id="whoInterp" type="button" aria-pressed="false" disabled>
+          <span class="wp-ic"><svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><svg class="i-stop" viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></svg></span>
+          <span class="wp-t"><b data-t="who.interp"></b><small></small></span>
+          <i class="wp-bar" aria-hidden="true"></i>
+        </button>
+        <p class="who-chosen" id="whoChosen" data-t="who.chosen" hidden></p>
+        <div class="who-acts">
+          <button class="btn primary big" id="whoYes" type="button" disabled><span data-t="who.yes"></span><svg class="svgi" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="btn big" id="whoSwap" type="button" data-t="who.swap" disabled></button>
+        </div>
+      </div>
+    </div>
+    <div id="q1" hidden>
+      <p class="fallback" data-t="who.fallback"></p>
       <h2 class="big-h" data-t="spokenQ"></h2>
       <p class="lede" data-t="spokenHint"></p>
       <div class="langs" id="spoken"></div>

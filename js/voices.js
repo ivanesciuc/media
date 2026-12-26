@@ -4,7 +4,13 @@
 // which the voice changes without a pause is split where it changes. At every hand-off between two
 // voices (a split, or two pieces with hardly a pause between them) each voice's reach across it is
 // traced (edgeReach): where one speaks over the other, or the change was placed a little late, the
-// kept voice's last or first words still stay whole (placeEdges, analyze.js). Then, once Whisper
+// kept voice's last or first words still stay whole (placeEdges, analyze.js). Before that, every
+// stretch of speech where the voices mix is heard again frame by frame (relabel): prints of 0.8 s
+// every 0.2 s, and the voice of each frame chosen to fit them best with a small cost for every change
+// of voice, so a change inside a short piece, or a piece no voice was clear for, is split where the
+// voice really changes. Who is the main speaker and who interprets comes from the rhythm of the turns
+// (findRoles). In the language fallback (when the voices can't be told apart well enough to cut by
+// person), once Whisper
 // has the language of each piece, each voice is named by the
 // pieces of it Whisper is sure of (voiceLangs), and a voice's language decides its pieces. A voice
 // whose sure pieces are in more than one language (a person who speaks both, or two people the
@@ -41,6 +47,15 @@ export const V = {
   RSTEP: 0.1,    // ... every this many seconds
   REACH: 1.0,    // ... at most this far past the hand-off (s)
   RTOL: 0,       // ... while that side's voice is heard: its margin over the other at least -RTOL
+  // relabel: each stretch of speech where the voices mix, heard again frame by frame
+  LGAP: 0.25,    // pieces with less than this between them are one stretch (s)
+  LHOP: 0.2,     // a frame every this many seconds ...
+  LWIN: 0.8,     // ... each a print this long, centred on it (s; shorter at a stretch's edges ...
+  LMIN: 0.4,     // ... but never shorter than this)
+  LTAU: 0.1,     // the cost of a change of voice from one frame to the next (in similarity)
+  LPART: 0.4,    // a piece is split where the frames' voice changes, into parts of at least this (s)
+  QUIET: 0.16,   // a quiet piece (heard by Silero only) is cut only when its print is nearer the
+                 // interpreter than the main speaker by this much (its print is less sure)
 };
 
 const dot = (a, b) => { let q = 0; for (let k = 0; k < a.length; k++) q += a[k] * b[k]; return q; };
@@ -102,7 +117,7 @@ export async function findVoices(pieces, printer, onProgress) {
   const P = [];
   for (let k = 0; k < segs.length; k += 16) {
     P.push(...await printer(segs.slice(k, k + 16).map(g => [g.s, g.e])));
-    onProgress?.(0.6 * P.length / segs.length);
+    onProgress?.(0.45 * P.length / segs.length);
   }
   // group a sample spread over the whole video; the other segments join the nearest group
   const step = Math.max(1, segs.length / V.MAXC), pick = [];
@@ -167,14 +182,87 @@ export async function findVoices(pieces, printer, onProgress) {
         info.push({ sims: sc, v: s1 - s2 >= V.CLEAR ? b1 : -1 });
       });
     }
-    if (++done % 16 === 0) onProgress?.(0.6 + 0.2 * done / nPieces);
+    if (++done % 16 === 0) onProgress?.(0.45 + 0.1 * done / nPieces);
   }
-  // the reach only moves edges outwards: if tracing it fails, the rest still stands
+  // where the voices mix, frame by frame (relabel); then the reach across each hand-off. The reach
+  // only moves edges outwards: if tracing it fails, the rest still stands
+  const rl = await relabel(out, info, voices, printer, f => onProgress?.(0.55 + 0.3 * f));
   let reach = {};
-  try { reach = await edgeReach(out, info, voices, printer, f => onProgress?.(0.8 + 0.2 * f)); } catch (e) {
+  try { reach = await edgeReach(rl.pieces, rl.info, voices, printer, f => onProgress?.(0.85 + 0.15 * f)); } catch (e) {
     if (e?.cancelled != null) throw e;
   }
-  return { pieces: out, info, voices, check, segments: segs.length, reach };
+  return { pieces: rl.pieces, info: rl.info, voices, check, segments: segs.length, reach };
+}
+
+/**
+ * Each stretch of speech where the voices mix (pieces of more than one voice, or one no voice is
+ * clear for), heard again frame by frame: a print of LWIN s every LHOP s, and the voices of the
+ * frames chosen together (Viterbi) to fit the prints best, each change of voice from one frame to the
+ * next costing LTAU. A piece in which the frames' voice changes is split there (parts of LPART s or
+ * more); each part's voice is the one its frames are nearest to on average, when that is clear by
+ * V.CLEAR. Stretches of one clear voice are left as they are. Returns `{ pieces, info }` as
+ * findVoices' (`split`, `join` on the parts).
+ */
+export async function relabel(pieces, info, voices, printer, onProgress) {
+  const C = voices.map(v => v.c), K = C.length;
+  const runs = [];
+  pieces.forEach((p, i) => { const l = runs.at(-1); if (l && p.s - l.e < V.LGAP) { l.e = Math.max(l.e, p.e); l.idx.push(i); } else runs.push({ s: p.s, e: p.e, idx: [i] }); });
+  const frames = [];
+  for (let r = 0; r < runs.length; r++) {
+    const run = runs[r], vs = new Set(run.idx.map(i => info[i].v));
+    if (K < 2 || (vs.size < 2 && !vs.has(-1))) continue;
+    const ts = [];
+    for (let t = run.s + V.LHOP / 2; t < run.e; t += V.LHOP) ts.push(t);
+    const spans = ts.map(t => {
+      let a = Math.max(run.s, t - V.LWIN / 2), b = Math.min(run.e, t + V.LWIN / 2);
+      if (b - a < V.LMIN) { if (a === run.s) b = Math.min(run.e, a + V.LMIN); else a = Math.max(run.s, b - V.LMIN); }
+      return [a, b];
+    });
+    const S = [];
+    for (let k = 0; k < spans.length; k += 16) for (const u of await printer(spans.slice(k, k + 16))) S.push(C.map(c => dot(u, c)));
+    // the best path through the frames' voices
+    const n = ts.length, back = [];
+    let cur = S[0].slice();
+    for (let j = 1; j < n; j++) {
+      const nx = new Array(K), bk = new Array(K);
+      for (let k = 0; k < K; k++) {
+        let best = -Infinity, bi = 0;
+        for (let q = 0; q < K; q++) { const v = cur[q] - (q === k ? 0 : V.LTAU); if (v > best) { best = v; bi = q; } }
+        nx[k] = best + S[j][k]; bk[k] = bi;
+      }
+      back.push(bk); cur = nx;
+    }
+    let k = cur.indexOf(Math.max(...cur));
+    const path = new Array(n);
+    path[n - 1] = k;
+    for (let j = n - 1; j > 0; j--) { k = back[j - 1][k]; path[j - 1] = k; }
+    ts.forEach((t, j) => frames.push({ t, v: path[j], s: S[j] }));
+    onProgress?.((r + 1) / runs.length);
+  }
+  onProgress?.(1);
+  const out = [], inf = [];
+  let f0 = 0;
+  pieces.forEach((p, i) => {
+    while (f0 < frames.length && frames[f0].t < p.s) f0++;
+    const F = [];
+    for (let j = f0; j < frames.length && frames[j].t < p.e; j++) F.push(frames[j]);
+    if (!F.length) { out.push({ ...p }); inf.push(info[i]); return; }
+    const cuts = [p.s];
+    for (let j = 1; j < F.length; j++) {
+      if (F[j].v === F[j - 1].v) continue;
+      const t = (F[j].t + F[j - 1].t) / 2;
+      if (t - cuts.at(-1) >= V.LPART && p.e - t >= V.LPART) cuts.push(t);
+    }
+    cuts.push(p.e);
+    for (let j = 0; j + 1 < cuts.length; j++) {
+      const a = cuts[j], b = cuts[j + 1], G = F.filter(f => f.t >= a && f.t < b);
+      const sims = C.map((_, q) => G.reduce((x, f) => x + f.s[q], 0) / (G.length || 1));
+      const { b1, s1, s2 } = best2(sims);
+      out.push(cuts.length > 2 ? { ...p, s: a, e: b, split: true, join: j > 0 || !!p.join } : { ...p });
+      inf.push({ sims, v: s1 - s2 >= V.CLEAR ? b1 : -1 });
+    }
+  });
+  return { pieces: out, info: inf };
 }
 
 /**
@@ -413,4 +501,30 @@ export function findRoles(pieces, vo) {
   const enough = gaps[a].length >= ROLE.N && gaps[b].length >= ROLE.N;
   const sure = enough && Math.abs(score) >= ROLE.SURE && dw > 0 && dl > 0;
   return { main, interp, sure, score: Math.abs(score), wait: [wait[main], wait[interp]], lead: [lead[main], lead[interp]], turns: T.length, handoffs: [gaps[main].length, gaps[interp].length] };
+}
+
+/**
+ * The cut by person: which pieces stay before bridge() (analyze.js). Everything but the
+ * interpreter: the main speaker in any language, a piece no voice is clear for, a third voice (better
+ * a few words too many than one of the speaker's lost); a quiet piece (segment.js) goes only when
+ * its print is clearly nearer the interpreter (V.QUIET). `roles` as findRoles() returns them (main
+ * and interp may have been swapped by the user).
+ */
+export function personKeep(pieces, vo, roles) {
+  return pieces.map((p, i) => {
+    const x = vo.info[i];
+    if (!roles || !x) return true;
+    if (p.quiet) return !(x.sims && x.sims[roles.interp] - x.sims[roles.main] >= V.QUIET);
+    return x.v !== roles.interp;
+  });
+}
+
+/** A few seconds of voice k to play on the confirmation card: the middle of its longest clear
+ *  piece, at most `len` seconds; null when the voice has none. */
+export function voiceSample(pieces, vo, k, len = 3) {
+  let best = null;
+  pieces.forEach((p, i) => { if (vo.info[i].v === k && (!best || p.e - p.s > best.e - best.s)) best = p; });
+  if (!best) return null;
+  const m = (best.s + best.e) / 2, h = Math.min(len / 2, (best.e - best.s) / 2);
+  return [m - h, m + h];
 }

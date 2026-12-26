@@ -148,7 +148,7 @@ main { position: relative; flex: 1; padding-top: clamp(28px, 4vw, 48px); padding
 .hero.over { box-shadow: 0 24px 60px -20px rgba(1, 83, 63, .55); transform: translateY(-2px); }
 .hero.over::after { border-color: rgba(255, 255, 255, .55); }
 .hero .ck { font: 500 13.5px/1.3 var(--sans); letter-spacing: .2em; text-transform: uppercase; color: #def5e9; margin: 0 0 clamp(18px, 2.6vw, 28px); }
-/* sized so "qual language quieres?" stays on one line from tablet up (about 9.7em wide); the greeting above it is smaller */
+/* sized so "who se queda no vídeo?" stays on one line from tablet up (about 9.7em wide); the greeting above it is smaller */
 .mega { font: 600 clamp(46px, 7.6vw, 100px)/1.08 var(--sans); letter-spacing: -.05em; margin: 0 0 clamp(26px, 3.4vw, 40px) -.04em; color: #fff; }
 .mega span, .mega em { display: block; }
 .mega span { font-size: .7em; }
@@ -204,6 +204,43 @@ main { position: relative; flex: 1; padding-top: clamp(28px, 4vw, 48px); padding
 .chosen .linkbtn { min-height: 32px; font-size: 14px; }
 .lang .meter.busy i { width: 35% !important; animation: busy 1.3s ease-in-out infinite; }
 @keyframes busy { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+
+/* ---------------------------------------------------------------- 02 who's who: one question, two voices to listen to */
+.who-card { display: grid; gap: 12px; max-width: 640px; margin-top: 28px; background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: clamp(14px, 2.4vw, 22px); }
+.who-play { position: relative; overflow: hidden; isolation: isolate; display: flex; align-items: center; gap: 16px; width: 100%; min-height: 84px; padding: 14px 18px 14px 14px;
+  text-align: left; border: 1.5px solid var(--ink); border-radius: 14px; background: #fff; color: var(--ink); -webkit-tap-highlight-color: transparent; transition: border-color .15s, background .15s; }
+.who-play:hover { background: color-mix(in srgb, var(--c-mint) 22%, #fff); }
+.who-play[disabled] { opacity: .45; cursor: default; }
+.who-play .wp-ic { width: 54px; height: 54px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--deep); color: #fff; }
+.who-play .wp-ic svg { width: 24px; height: 24px; }
+.who-play .i-stop, .who-play.on .i-play { display: none; }
+.who-play.on .i-stop { display: block; }
+.who-play .wp-t { display: grid; gap: 5px; min-width: 0; }
+.who-play .wp-t b { font: 600 clamp(19px, 2vw, 22px)/1.15 var(--sans); letter-spacing: -.015em; }
+.who-play .wp-t small { font: 500 13.5px/1.2 var(--sans); color: var(--mut); font-variant-numeric: tabular-nums; }
+.who-play .wp-t small:empty { display: none; }
+/* while it plays, a bar along the bottom fills over the sample's length (--len, set by app.js) */
+.who-play .wp-bar { position: absolute; left: 0; bottom: 0; height: 4px; width: 100%; background: var(--emer); transform: scaleX(0); transform-origin: 0 50%; z-index: -1; }
+.who-play.on { border-color: var(--moss); background: color-mix(in srgb, var(--c-mint) 30%, #fff); }
+.who-play.on .wp-bar { animation: wpFill var(--len, 3s) linear forwards; }
+@keyframes wpFill { to { transform: scaleX(1); } }
+.who-play.sub { min-height: 60px; padding: 9px 16px 9px 12px; gap: 12px; border-color: var(--line); background: var(--bg); width: auto; justify-self: start; max-width: 100%; }
+.who-play.sub:hover { border-color: var(--ink); }
+.who-play.sub .wp-ic { width: 38px; height: 38px; background: var(--mut); }
+.who-play.sub .wp-ic svg { width: 18px; height: 18px; }
+.who-play.sub .wp-t b { font-size: 16px; }
+.who-play.sub .wp-t small { font-size: 12.5px; }
+.who-play.sub.on { border-color: var(--moss); }
+.who-note { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--clayBg); border: 1px solid var(--clayLine); color: var(--clayD); font: 500 15.5px/1.4 var(--sans); }
+.who-note::before { content: '!'; flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--clay); color: #fff; font: 700 13px/1 var(--sans); }
+.who-chosen { display: flex; gap: 8px; align-items: center; margin: 2px 0 0; font: 500 14.5px/1.35 var(--sans); color: var(--moss); }
+.who-chosen::before { content: ''; flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--c-mint)
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12.5l4 4 8-9' fill='none' stroke='%2301533F' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 13px no-repeat; }
+.who-acts { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
+@media (max-width: 520px) { .who-acts .btn { flex: 1 1 100%; } }
+/* the language fallback: why its questions are asked */
+.fallback { display: flex; gap: 10px; align-items: flex-start; max-width: 62ch; margin: 0 0 20px; padding: 12px 16px; border-radius: 12px; background: var(--clayBg); border: 1px solid var(--clayLine); color: var(--clayD); font: 500 15.5px/1.4 var(--sans); }
+.fallback::before { content: '!'; flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--clay); color: #fff; font: 700 13px/1 var(--sans); }
 
 /* ---------------------------------------------------------------- 03 live text */
 /* the transcript reads like a page: Literata, one paragraph per kept stretch, its time in the margin */

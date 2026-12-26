@@ -5,8 +5,9 @@
 // moves under it: swipe the track (or drag it with the mouse) to scrub, press play and it follows.
 // The stretches that stay in the video are green bars over the audio's waveform, and their edges can
 // be dragged to make them longer or shorter; letting go of an edge plays the moment around it. The
-// video darkens wherever the cut leaves it out. Under the bars, a strip with the language of each
-// piece (a tap on one switches that piece between kept and cut), red where Whisper is unsure (the
+// video darkens wherever the cut leaves it out. Under the bars, a strip with the label of each
+// piece, who speaks in it or its language (a tap on one switches that piece between kept and cut),
+// red where Whisper is unsure on the language path's word review (the
 // question for it shows up when the playhead gets there), and the transcript's words when zoomed
 // in. The part under the playhead is outlined: the keep / cut button changes all of it, and Split
 // cuts it in two at the playhead first. A strip above shows the whole video at once.
@@ -262,9 +263,11 @@ export function createEditor(api) {
       }
     }
 
-    // the language of each piece
+    // each piece's label: who speaks in it (its name, or its initial where the name doesn't fit),
+    // or its language
     const [s0, s1] = LANE.strip;
     ctx.font = '600 9px "Inter Tight", system-ui, sans-serif';
+    const fits = (txt, w) => !!txt && ctx.measureText(txt).width + 7 <= w;
     for (let i = 0; i < P.length; i++) {
       const p = P[i];
       if (p.e < t0 || p.s > t1) continue;
@@ -274,7 +277,9 @@ export function createEditor(api) {
       rr(ctx, x0, s0, Math.max(2, x1 - x0 - 1), s1 - s0, 3);
       ctx.fillStyle = L.kept ? col.emer : col.line;
       ctx.fill();
-      if (x1 - x0 > 24) { ctx.fillStyle = L.kept ? '#fff' : col.mut; ctx.fillText(L.code.toUpperCase(), x0 + 4, (s0 + s1) / 2 + 0.5); }
+      const txt = L.label == null ? (x1 - x0 > 24 ? L.code.toUpperCase() : '')
+        : fits(L.label, x1 - x0) ? L.label : fits(L.short, x1 - x0) ? L.short : '';
+      if (txt) { ctx.fillStyle = L.kept ? '#fff' : col.mut; ctx.fillText(txt, x0 + 4, (s0 + s1) / 2 + 0.5); }
     }
     // Whisper's open doubts: red, on the strip and around the stretch
     for (const d of doubts) {

@@ -310,12 +310,91 @@ export async function alternatives(W, ctx, wi, n = 3) {
 export const VOICE_MODEL = 'onnx-community/wespeaker-voxceleb-resnet34-LM';
 export const VOICE_DIM = 256;
 
-export async function loadVoice(T) {
+export async function loadVoice(T, device = 'wasm') {
   const [proc, model] = await Promise.all([
     T.AutoProcessor.from_pretrained(VOICE_MODEL),
-    T.AutoModel.from_pretrained(VOICE_MODEL, { dtype: 'q8', device: 'wasm' }),
+    T.AutoModel.from_pretrained(VOICE_MODEL, { dtype: 'q8', device }),
   ]);
-  return { proc, model };
+  return { proc, model, T };
+}
+
+const unitInPlace = u => {
+  let q = 0;
+  for (const x of u) q += x * x;
+  q = Math.sqrt(q) || 1;
+  for (let k = 0; k < u.length; k++) u[k] /= q;
+  return u;
+};
+
+/** The voice prints of several stretches [[s, e], ...] (seconds), each scaled to length 1. Stretches
+ *  of the same length go through the model together, up to `batch` at a time: about twice as fast
+ *  as one by one. (The quantized model scales its numbers per call, so a print made in a batch is
+ *  a little different from one made alone: under 0.03 on any of its 256 numbers.) `check()` is
+ *  called between batches (to cancel). */
+export async function voicePrints(V, audio, spans, check, batch = 16) {
+  const feats = [];
+  for (const [s, e] of spans) feats.push(await V.proc(audio.subarray(Math.floor(s * 16000), Math.floor(e * 16000))));
+  const out = new Array(spans.length), byLen = new Map();
+  feats.forEach((f, i) => {
+    const key = Object.keys(f)[0], len = f[key].dims.join('x');
+    if (!byLen.has(len)) byLen.set(len, []);
+    byLen.get(len).push(i);
+  });
+  for (const idx of byLen.values()) {
+    for (let k = 0; k < idx.length; k += batch) {
+      check?.();
+      const part = idx.slice(k, k + batch), key = Object.keys(feats[part[0]])[0], f0 = feats[part[0]][key];
+      let input = f0;
+      if (part.length > 1) {
+        const sz = f0.data.length, data = new Float32Array(part.length * sz);
+        part.forEach((i, j) => data.set(feats[i][key].data, j * sz));
+        input = new V.T.Tensor('float32', data, [part.length, ...f0.dims.slice(1)]);
+      }
+      const { last_hidden_state: h } = await V.model({ [key]: input });
+      part.forEach((i, j) => { out[i] = unitInPlace(Float32Array.from(h.data.subarray(j * VOICE_DIM, (j + 1) * VOICE_DIM))); });
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- speech detection
+
+// Silero VAD (Silero Team, MIT), the 1.2 MB model that takes the whole audio in one call (frames of
+// 512 samples with 64 of context, an LSTM over them), from this site's models/silero-vad. It finds
+// the speech the energy curve misses: quiet lines, a voice away from the mic (segment.js).
+export const VAD_MODEL = 'silero-vad';
+
+export async function loadVad(T, device = 'wasm', base = new URL('../models/', import.meta.url).href) {
+  const was = { local: T.env.allowLocalModels, path: T.env.localModelPath };
+  T.env.allowLocalModels = true;
+  T.env.localModelPath = base;
+  try {
+    return await T.AutoModel.from_pretrained(VAD_MODEL, { config: { model_type: 'custom' }, dtype: 'fp32', device, local_files_only: true });
+  } finally {
+    T.env.allowLocalModels = was.local;
+    T.env.localModelPath = was.path;
+  }
+}
+
+/** Silero's speech probability for every 512 samples (32 ms) of the 16 kHz audio, 60 s per call,
+ *  the model's state carried from one call to the next. */
+export async function vadProbs(T, M, audio, onProgress) {
+  const HOP = 512, CTX = 64, CH = 1875;
+  const n = Math.floor(audio.length / HOP), out = new Float32Array(n);
+  let h = new T.Tensor('float32', new Float32Array(128), [1, 1, 128]), c = new T.Tensor('float32', new Float32Array(128), [1, 1, 128]);
+  for (let k0 = 0; k0 < n; k0 += CH) {
+    const k1 = Math.min(n, k0 + CH), x = new Float32Array((k1 - k0) * (HOP + CTX));
+    for (let k = k0; k < k1; k++) {
+      const o = k * HOP - CTX, row = (k - k0) * (HOP + CTX);
+      if (o >= 0) x.set(audio.subarray(o, o + HOP + CTX), row);
+      else x.set(audio.subarray(0, HOP + CTX + o), row - o);
+    }
+    const r = await M({ input: new T.Tensor('float32', x, [k1 - k0, HOP + CTX]), h, c });
+    out.set(r.speech_probs.data, k0);
+    h = r.hn; c = r.cn;
+    onProgress?.(k1 / n);
+  }
+  return out;
 }
 
 /** The voice print of audio[s..e] (seconds), scaled to length 1. */

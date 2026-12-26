@@ -1,24 +1,31 @@
-// Page controller: upload -> languages -> review -> export.
-// The analysis runs in the background (the speech model starts loading as soon as the page opens):
-// the audio is split into pieces while the user says which languages the video has; then who
-// speaks when (voices.js: a piece where the voice changes is split there, and each voice's reach
-// across every hand-off is traced), the language of each piece among those (a clear voice decides
-// it too), and then the cut, with nothing left to ask: a piece whose language stays unclear is
-// kept, and each edge moves outwards until the kept language's words are whole (placeEdges).
-// While that runs, the review step waits behind a pop-up with its progress (progress.js). The
-// kept language is transcribed afterwards, window by window, for the words on the timeline only:
-// the transcript doesn't change the cut.
+// Page controller: upload -> who's who -> review -> export.
+// The analysis starts as soon as a video is in: its audio, split into pieces where there is speech,
+// then who speaks when (voices.js: a piece where the voice changes is split there, and each voice's
+// reach across every hand-off is traced), and then which voice is the preacher's and which the
+// interpreter's (findRoles, from the rhythm of their turns). While that runs, the second step
+// waits behind a pop-up with its progress (progress.js). Then it asks one thing: "is this the
+// preacher's voice?", with a few seconds of each voice to listen to. "Yes" keeps the guess, "no"
+// swaps the two; either way the cut follows at once: every piece of the interpreter's voice goes,
+// everything else stays (the preacher in any language, a third voice, a piece with no clear voice),
+// and each edge moves outwards as far as the kept voice reaches (placeEdges). No speech model is
+// needed on this path.
+// When the voices can't be told apart well enough (or their job fails), the second step falls
+// back to the cut by language: which languages the video has, then which one stays; Whisper finds
+// the language of each piece (a clear voice decides it too), and the kept language is transcribed
+// afterwards, window by window, for the words on the timeline only. Only this path loads Whisper.
 // The review step shows the cut on a timeline of the whole video (editor.js): the original video
-// darkens where the cut leaves it out, the edges of what stays can be dragged, and a preview of the
-// result plays below; the user's edits sit on top of the automatic cut. The output is the video cut
-// down to one language, in the shape it was recorded in, with the voice cleaned up; it is made
-// again by itself whenever the cut it was made from changes. A bar at the bottom (and the
+// darkens where the cut leaves it out, the edges of what stays can be dragged, each piece's label
+// (who speaks, or its language) keeps or cuts it, and a preview of the result plays below; the
+// user's edits sit on top of the automatic cut. The output is the video without the interpreter
+// (or cut down to one language), in the shape it was recorded in, with the voice cleaned up; it is
+// made again by itself whenever the cut it was made from changes. A bar at the bottom (and the
 // browser's own back and forward) moves between the steps without losing anything. The earlier
-// word-by-word review of the text is kept for later behind ?review=words (docs/word-review.md).
+// word-by-word review of the text is kept for later behind ?review=words (docs/word-review.md),
+// on the language path only.
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
 import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, quietEdges, timeline, weakGroups } from './analyze.js';
-import { voiceLangs } from './voices.js';
+import { voiceLangs, findRoles, voiceSample, personKeep, V } from './voices.js';
 import { createEditor, pauseHidden } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
 import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
@@ -38,7 +45,7 @@ const el = (tag, attrs = {}, ...kids) => {
 const mmss = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${String(m).padStart(2, '0')}:${s.toFixed(1).padStart(4, '0')}`; };
 const human = s => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.max(1, Math.round(s))} s`);
 const pct = f => `${Math.round(Math.min(1, Math.max(0, f)) * 100)}%`;
-const MB = { webgpu: 322, wasm: 249, phone: 78 }; // speech model download, in MB
+const MB = { webgpu: 322, wasm: 249, phone: 78 }; // the speech model's download, in MB (the language path only)
 const LANGS = ['pt', 'en', 'es'];
 const WEAK = 0.4; // words Whisper gave less probability than this are doubtful (?review=words)
 // The review asks nothing: the cut is decided, and the user moves its edges if they want to.
@@ -50,7 +57,11 @@ const WORDS = new URLSearchParams(location.search).get('review') === 'words';
 const S = {
   ui: pickLang(), step: 0, max: 0, device: 'wasm',
   file: null, src: null, url: null, fps: 30, clip: null,
-  pieces: null, db: null, duration: 0, prepared: false, voP: null, vo: null, voices: null,
+  pieces: null, db: null, duration: 0, heard: false, prepared: false, voP: null, vo: null, voices: null,
+  // the way the video is cut: 'person' (the interpreter's voice goes) or 'lang' (the language
+  // fallback); null while the voices are still being found. roles: findRoles()'s, with main and
+  // interp swapped when the user said so
+  mode: null, roles: null,
   spoken: [], langs: null, probs: null, cal: null,
   keep: null, words: [], wordsLang: null, asrDone: false, asrN: 0, asrK: 0,
   langDec: {}, fixes: {}, doubts: [], ops: [], f16: false,
@@ -139,7 +150,6 @@ function awake() {
         const audio = p.audio || (p.lost && S.prepared ? await keptAudio() : null);
         const seg = p.seg || (S.pieces ? { db: S.db, pieces: S.pieces } : null);
         if (audio) worker.postMessage({ type: 'restore', audio, seg }, [audio.buffer]);
-        if (S.modelReady) worker.postMessage({ type: 'load', device: DEVICE, size: SIZE });
       }
     } finally {
       if (waking === w) waking = null;
@@ -257,20 +267,24 @@ function applyTexts() {
   document.querySelectorAll('.ui-lang button').forEach(b => b.classList.toggle('on', b.dataset.ui === S.ui));
   $('#notes').replaceChildren(...t('notes').map(n => el('li', {}, n)));
   $('#modeHint').textContent = t('modeHint', { mb: MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'] });
+  setReviewTexts();
   $('#stepnav').setAttribute('aria-label', t('stepsL'));
   $('#rail').setAttribute('aria-label', t('stepsL'));
   rail();
   closePop();
-  if (S.step >= 1) renderLangs();
+  if (S.step >= 1) renderStep1();
   if (S.step === 2) { renderLive(); editor?.show(); }
   if (S.step === 3) renderSummary();
   status(S.stKey, S.stF);
 }
 
+/** The steps' names: the second one is "Who's who", or "Languages" on the language fallback. */
+const stepNames = () => t(S.mode === 'lang' ? 'stepsLang' : 'steps');
+
 function rail() {
   const r = $('#rail');
   // each step is a button: the ones already reached (and still possible) take you back there
-  r.replaceChildren(...t('steps').map((name, i) => {
+  r.replaceChildren(...stepNames().map((name, i) => {
     const now = i === S.step, open = !now && canGo(i);
     // a step reached before that can't be opened now (its languages are being changed) looks not reached
     return el('li', { class: now ? 'now' : open ? 'done' : '' },
@@ -279,7 +293,7 @@ function rail() {
   }));
   // the sticky bar and each step's kicker say where you are. The kickers are marked data-kicker:
   // the timeline's grips carry a data-k of their own (editor.js)
-  const names = t('steps'), n = names.length, i = S.step;
+  const names = stepNames(), n = names.length, i = S.step;
   const k = () => [t('stepK', { i: i + 1, n }) + ' · ', el('b', {}, names[i])];
   $('#where').replaceChildren(...(i ? k() : []));
   document.querySelectorAll('.step [data-kicker]').forEach(e => e.replaceChildren(...k()));
@@ -292,9 +306,10 @@ function go(i, push = true) {
   S.step = i;
   S.max = Math.max(S.max, i);
   closePop();
+  if (i !== 1) stopSample();
   document.querySelectorAll('.step').forEach(s => { s.hidden = +s.dataset.step !== i; });
   rail();
-  if (i === 1) renderLangs();
+  if (i === 1) renderStep1();
   if (i === 2) { renderLive(); requestAnimationFrame(() => editor?.show()); } else editor?.pause();
   // the pill: hidden on the review step, back on the others while there is news
   if (i === 2) $('#status').hidden = true; else if (S.stKey && S.stKey !== 'ready') status(S.stKey, S.stF);
@@ -307,18 +322,20 @@ function go(i, push = true) {
 
 // ---- moving between the steps: the bar at the bottom, the rail, and the browser's back / forward
 
-// The screens, in order: 0 the video, 1 which languages, 1.5 which one stays (the same step), 2 the
-// review, 3 the export. Each one shown is an entry in the browser's history (`trail` holds the
-// screen of each entry, `n` the one shown), so its back button goes back a screen instead of
-// leaving the page, which lost the work.
+// The screens, in order: 0 the video, 1 who's who (on the language fallback: which languages), 1.5
+// which language stays (the same step, the fallback only), 2 the review, 3 the export. Each one
+// shown is an entry in the browser's history (`trail` holds the screen of each entry, `n` the one
+// shown), so its back button goes back a screen instead of leaving the page, which lost the work.
 const H = { n: 0, trail: [0] };
 let leaving = false;
-const screen = () => (S.step === 1 && S.langs ? 1.5 : S.step);
-/** Whether step i can be shown now: it was reached before, and what it needs is still there. */
+const screen = () => (S.step === 1 && S.mode === 'lang' && S.langs ? 1.5 : S.step);
+/** Whether step i can be shown now: it was reached before, and what it needs is still there (the
+ *  voice confirmed, or the languages and the kept one). */
 function canGo(i) {
   if (i === 0) return true;
   if (!S.file || i > S.max) return false;
-  return i < 2 || !!(S.keep && S.langs?.includes(S.keep));
+  if (i < 2) return true;
+  return S.mode === 'person' ? !!S.cutReady : S.mode === 'lang' && !!(S.keep && S.langs?.includes(S.keep));
 }
 function remember(scr) {
   if (H.trail[H.n] === scr) return;
@@ -329,6 +346,8 @@ function remember(scr) {
 }
 /** Shows a screen (see H); `push` as in go(). */
 function show(scr, push = true) {
+  // (1.5 is a screen of the language fallback only)
+  if (scr === 1.5 && S.mode !== 'lang') scr = 1;
   if (scr === 1.5 && !S.langs) { if (S.spoken.length) confirmLangs(false); else scr = 1; }
   if (scr === 1 && S.langs) editLangs();
   go(Math.floor(scr), push);
@@ -337,7 +356,7 @@ function show(scr, push = true) {
  *  and the page agree. */
 function back() {
   const now = screen();
-  const to = now === 1.5 ? 1 : now === 2 ? (S.langs ? 1.5 : 1) : Math.max(0, now - 1);
+  const to = now === 1.5 ? 1 : now === 2 ? (S.mode === 'lang' && S.langs ? 1.5 : 1) : Math.max(0, now - 1);
   if (H.n > 0 && H.trail[H.n - 1] === to) history.back();
   else show(to);
 }
@@ -346,8 +365,10 @@ addEventListener('popstate', e => {
   if (!st || st.scr == null) return;
   H.n = st.n;
   let scr = st.scr;
-  // a screen that can't be shown any more (its question was changed since): the nearest before it
-  while (scr > 0 && !(canGo(Math.floor(scr)) && (scr !== 1.5 || S.langs || S.spoken.length))) scr = scr === 2 ? 1.5 : scr === 1.5 ? 1 : Math.floor(scr) - 1;
+  // a screen that can't be shown any more (its question was changed since, or it was another
+  // video's): the nearest before it
+  const can = x => canGo(Math.floor(x)) && (x !== 1.5 || (S.mode === 'lang' && (S.langs || S.spoken.length)));
+  while (scr > 0 && !can(scr)) scr = scr === 2 ? 1.5 : scr === 1.5 ? 1 : Math.floor(scr) - 1;
   H.trail[H.n] = scr;
   if (scr !== st.scr) history.replaceState({ scr, n: H.n }, '');
   show(scr, false);
@@ -361,7 +382,9 @@ function nextStep() {
   const label = t('next');
   switch (S.step) {
     case 0: return { label, ok: canGo(1), run: () => go(1) };
-    case 1: return S.langs ? { label, ok: canGo(2), run: () => go(2) } : { label, ok: S.spoken.length > 0, run: () => confirmLangs() };
+    // who's who: on as "yes" is (the card's own buttons say yes or swap)
+    case 1: if (S.mode !== 'lang') return { label, ok: !!S.roles, run: () => confirmWho(false) };
+      return S.langs ? { label, ok: canGo(2), run: () => go(2) } : { label, ok: S.spoken.length > 0, run: () => confirmLangs() };
     case 2: return { label, ok: ready(), run: () => go(3) };
     default: {
       // the export: the download, once the video of the cut as it is now is made
@@ -377,7 +400,7 @@ function navUI() {
   nav.hidden = S.step === 0 && !S.file;
   document.body.classList.toggle('has-nav', !nav.hidden);
   if (nav.hidden) return;
-  const names = t('steps'), i = S.step;
+  const names = stepNames(), i = S.step;
   $('#navBack').style.visibility = i === 0 ? 'hidden' : '';
   $('#navWhere').replaceChildren(el('small', {}, t('stepK', { i: i + 1, n: names.length })), el('b', {}, names[i]));
   const nx = nextStep();
@@ -406,10 +429,12 @@ function status(key, f) {
   progress?.update();
   if (S.step === 2) liveMeta();
   readyNow(key);
-  // the review step says the same in its own line, and the pill would cover its timeline
-  if ((!key && !downloading) || S.step === 2) { box.hidden = true; return; }
+  // the review step says the same in its own line, and the pill would cover its timeline; the
+  // question a wait is for is on the second step itself; the analysis pop-up says it all
+  const asking = /^wait/.test(key || '');
+  if ((!key && !downloading) || S.step === 2 || (S.step === 1 && asking) || progress?.isOpen()) { box.hidden = true; return; }
   // while the speech model downloads, that is the news
-  if (downloading && key !== 'ready' && key !== 'waitLang' && key !== 'waitLangs') { key = 'model'; f = S.dl; }
+  if (downloading && key !== 'ready' && !asking) { key = 'model'; f = S.dl; }
   // downloaded (or cached) but still starting up: on a phone this can take a while
   else if (key === 'lid' && !S.modelReady) { key = 'modelInit'; f = null; }
   box.hidden = false;
@@ -453,16 +478,18 @@ async function onFile(file) {
   $('#error').hidden = true;
   S.file = file;
   S.threads = 0;
-  // nothing of the video before counts any more: its audio, its voices, its languages, its cut,
-  // its transcript and its MP4 (one being made is stopped). The languages chosen for it are offered
-  // again, to confirm for this one
+  // nothing of the video before counts any more: its audio, its voices and who is who, its
+  // languages, its cut, its transcript and its MP4 (one being made is stopped). The languages chosen
+  // for it are offered again, to confirm for this one, if it falls back to them too
   cancel(S.voJob); cancel(S.lidJob); cancel(S.tjob);
   job?.ac.abort();
   clearTimeout(keepT);
+  stopSample();
   S.run = (S.run || 0) + 1; // a new count in the analysis pop-up
   S.voP = null; S.vo = null; S.voices = null; S.voJob = null;
+  S.mode = null; S.roles = null;
   S.pcm = null;
-  S.lidJob = null; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
+  S.lidJob = null; S.heard = false; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
   if (S.langs) S.spoken = S.langs.slice();
   S.langs = null; S.keep = null;
   resetText();
@@ -490,7 +517,8 @@ async function onFile(file) {
   analyze().catch(e => { status(null); fail(e, 'analyze'); });
 }
 
-/** Everything that needs no answer from the user: the audio, split into pieces. */
+/** Everything that needs no answer from the user: the audio, split into pieces where there is
+ *  speech, who speaks when, and then which way the video is cut (pickMode). */
 async function analyze() {
   // (each step checks that the video is still the one it started for)
   const file = S.file;
@@ -499,14 +527,16 @@ async function analyze() {
   if (S.file !== file) return;
   status('audio', 0);
   const a16 = await audio16k(file, s => status('audio', s / S.src.duration));
-  const pcm = previewAudio(); // the preview's sound (editor.js), made with Whisper's copy
+  const pcm = previewAudio(); // the sound of the preview (editor.js) and of the voice samples
   if (S.file !== file) return;
   S.pcm = pcm;
+  S.heard = true;
   // on a phone ffmpeg's memory goes back before the speech model needs it (it comes back to make the video)
   if (PHONE) ffmpegFree();
   S.duration = a16.length / 16000;
   await keepAudio(a16);
   let first = a16;
+  status('speech', 0);
   const P = await retrying('analyze', async () => {
     const a = first || await keptAudio();
     first = null;
@@ -517,8 +547,31 @@ async function analyze() {
   S.db = new Float32Array(P.db);
   S.prepared = true;
   changed();
-  if (S.langs) findLangs();
-  else status('waitLangs');
+  // who speaks when, at once: nothing is asked before it
+  await voicesOnce();
+  if (S.file !== file) return;
+  pickMode();
+}
+
+/** The voices count when they are far enough apart (voices.js, check) and two of them take turns
+ *  as a speaker and an interpreter do (findRoles). */
+const separable = c => !!c && c.sep >= V.SEP && c.agree >= V.AGREE && c.share >= V.SHARE;
+
+/** After the voices: the cut by person when they can be told apart, else the language fallback. */
+function pickMode() {
+  let roles = null;
+  try { roles = S.vo && separable(S.vo.check) ? findRoles(S.pieces, S.vo) : null; } catch (e) { console.warn('who is who left out:', e?.message || e); }
+  S.mode = roles ? 'person' : 'lang';
+  S.roles = roles;
+  if (roles) console.info('who is who', JSON.stringify(roles));
+  // nothing runs until the question is answered (the language path keeps the screen on again for
+  // its own work)
+  stayAwake('analysis', false);
+  status(roles ? 'waitWho' : 'waitLangs');
+  rail();
+  if (S.step === 1) renderStep1();
+  navUI();
+  progress?.update();
 }
 
 /** The language of each piece, among the ones the user said the video has. */
@@ -584,9 +637,20 @@ function placeCut() {
   transcribe();
 }
 
-/** Who speaks when (voices.js), once per video, before the languages: a piece in which the voice
- *  changes with no pause is split there. It can only help: if it fails, the pieces stay as they are
- *  and the languages come from Whisper alone. */
+/** The interpreter is known (confirmWho): the cut is every piece of the other voices, and of none
+ *  (better a breath of the interpreter than a word of the preacher lost), and every quiet piece
+ *  that isn't clearly the interpreter's (personKeep), with a short interpreter part between two
+ *  kept ones kept too (bridge). The edges follow as on the language path (blocksNow). */
+function placeWho() {
+  S.autoKeep = bridge(S.pieces, personKeep(S.pieces, S.vo, S.roles));
+  S.cutReady = true;
+  changed();
+  status('ready');
+}
+
+/** Who speaks when (voices.js), once per video, right after the pieces: a piece in which the voice
+ *  changes with no pause is split there. The cut by person needs it; if it fails, the pieces stay
+ *  as they are and the video falls back to the cut by language (pickMode). */
 function voicesOnce() {
   S.voP ??= (async () => {
     const file = S.file, id = S.voJob = ++jobs;
@@ -615,11 +679,109 @@ function voicesOnce() {
   return S.voP;
 }
 
+// ------------------------------------------------------------------------------- 02 who's who
+
+/** The second step, for the way the video is cut: the voice to confirm (also while the voices are
+ *  still being found, behind the pop-up), or the language questions. */
+function renderStep1() {
+  const lang = S.mode === 'lang';
+  $('#who').hidden = lang;
+  if (lang) renderLangs();
+  else { $('#q1').hidden = true; $('#q2').hidden = true; renderWho(); }
+}
+
+/** The samples of the two voices: [s, e] or null. */
+const sampleOf = which => (S.roles && S.vo && S.pieces ? voiceSample(S.pieces, S.vo, S.roles[which]) : null);
+
+/** One question: is this the preacher's voice? With a sample of it, and a smaller one of the
+ *  other voice, the interpreter. "Yes" keeps the guess and "no" swaps the two; both go on to the
+ *  review. Back here later, the card shows the choice made, which can be swapped again. */
+function renderWho() {
+  const r = S.roles;
+  for (const [which, id] of [['main', '#whoMain'], ['interp', '#whoInterp']]) {
+    const b = $(id), span = sampleOf(which);
+    b.disabled = !span || !S.pcm;
+    b.querySelector('small').textContent = span ? t('who.at', { t: mmss(span[0]).slice(0, 5) }) : '';
+    const on = sample?.which === which;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+  $('#whoNote').hidden = !r || r.sure;
+  $('#whoChosen').hidden = !(r && S.cutReady);
+  $('#whoYes').disabled = $('#whoSwap').disabled = !r;
+}
+
+/** "Yes" (swap false) or "no, swap" (true): the cut follows, and the review is next. A change of
+ *  who is who starts the review's edits again (they were made on the other cut). */
+function confirmWho(swap) {
+  if (!S.roles) return;
+  stopSample();
+  if (swap) S.roles = { ...S.roles, main: S.roles.interp, interp: S.roles.main, swapped: !S.roles.swapped };
+  if (swap || !S.cutReady) { S.langDec = {}; S.ops = []; placeWho(); }
+  renderWho();
+  go(2);
+}
+
+// ---- the samples, played from the preview's copy of the sound (24 kHz, 16-bit) with Web Audio,
+// started in the tap itself (a phone lets sound start only from a tap). One at a time; a second
+// tap on the one playing stops it.
+let sample = null, sampleAC = null;
+function stopSample() {
+  const p = sample;
+  sample = null;
+  if (p) {
+    try { p.src.onended = null; p.src.stop(); } catch (e) { /* ended already */ }
+    clearTimeout(p.timer);
+  }
+  if (S.step === 1 && S.mode !== 'lang') renderWho();
+}
+function playSample(which) {
+  const was = sample?.which;
+  stopSample();
+  if (was === which) return;
+  const span = sampleOf(which), pcm = S.pcm;
+  if (!span || !pcm?.data?.length) return;
+  try {
+    if (!sampleAC) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      // plays with the ringer switch off, as a video does
+      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* no Audio Session API */ }
+      sampleAC = new AC();
+    }
+    const ac = sampleAC;
+    if (ac.state !== 'running') ac.resume().catch(() => {});
+    const R = pcm.rate, D = pcm.data, f0 = Math.max(0, Math.floor(span[0] * R)), f1 = Math.min(D.length, Math.ceil(span[1] * R));
+    if (f1 - f0 < R * 0.2) return;
+    // as loud as the other voice's sample (the interpreter's microphone is often quieter), faded
+    // in and out so it doesn't click
+    let peak = 1;
+    for (let f = f0; f < f1; f++) { const a = Math.abs(D[f]); if (a > peak) peak = a; }
+    const g = Math.min(4, 0.8 * 32768 / peak) / 32768, F = Math.round(0.02 * R), n = f1 - f0;
+    const buf = ac.createBuffer(1, n, R), x = buf.getChannelData(0);
+    for (let k = 0; k < n; k++) x[k] = D[f0 + k] * g * Math.min(1, k / F, (n - 1 - k) / F);
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.connect(ac.destination);
+    src.start();
+    const p = sample = { which, src, timer: 0 };
+    // (onended, and a timer in case a browser doesn't say it ended)
+    const end = () => { if (sample === p) { sample = null; renderWho(); } };
+    src.onended = end;
+    p.timer = setTimeout(end, (n / R) * 1000 + 400);
+    const b = $(which === 'main' ? '#whoMain' : '#whoInterp');
+    b.style.setProperty('--len', `${(n / R).toFixed(2)}s`);
+    renderWho();
+  } catch (e) { console.warn('sample', e); sample = null; }
+}
+
 // ------------------------------------------------------------------------------- 02 languages
 
-/** Two questions on one step: which languages the video has, then which one stays. */
+/** The language fallback: two questions on one step, which languages the video has, then which one
+ *  stays. */
 function renderLangs() {
   const second = !!S.langs;
+  $('#who').hidden = true;
   $('#q1').hidden = second;
   $('#q2').hidden = !second;
   if (!second) {
@@ -764,8 +926,18 @@ function resetLive() {
   liveMeta();
 }
 
+/** The word review (?review=words) is the language path's only: it shows the transcript above the
+ *  editor, with its own title. */
+const wordReview = () => WORDS && S.mode === 'lang';
+function setReviewTexts() {
+  $('#live').hidden = !wordReview();
+  const q = $('#reviewQ');
+  q.dataset.t = wordReview() ? 'textQ' : 'reviewQ';
+  q.textContent = t(q.dataset.t);
+}
 function renderLive() {
-  $('#textHint').textContent = t(WORDS ? 'textHintWords' : 'reviewHint', { lang: t('lang.' + (S.keep || 'pt')) });
+  setReviewTexts();
+  $('#textHint').textContent = t(wordReview() ? 'textHintWords' : 'reviewHint', { lang: t('lang.' + (S.keep || 'pt')) });
   liveMeta();
 }
 
@@ -1012,15 +1184,19 @@ function changed() {
 /** What the review step's editor reads, and how it gives back the user's answers and edits. */
 function editorApi() {
   const other = i => S.cal.items[i].lang !== S.keep ? S.cal.items[i].lang : (S.cal.langs.find(l => l !== S.keep) || S.cal.items[i].lang);
+  // who speaks in piece i: the preacher, the interpreter, a third voice, or no clear voice
+  const who = i => { const v = S.vo?.info[i]?.v ?? -1; return v === S.roles.main ? 'main' : v === S.roles.interp ? 'interp' : v >= 0 ? 'other' : 'none'; };
   return {
     t: (k, o) => t(k, o),
     editable: () => !!(S.cutReady && S.pieces),
     segments: () => (S.cutReady && S.pieces ? blocksNow() : []),
     pieces: () => S.pieces || [],
-    // the language each piece counts as now: the user's switch, else the detected one
+    // the label of each piece, and whether it stays now (the user's switch, else the automatic
+    // cut's): who speaks in it, or on the language path the language it counts as now
     pieceLang: i => {
       if (!S.cutReady) return null;
       const kept = keptPiece(i);
+      if (S.mode === 'person') { const w = who(i); return { kept, code: w, label: t('who.tag.' + w), short: t('who.tagS.' + w) }; }
       return { kept, code: kept ? S.keep : other(i) };
     },
     keep: () => S.keep,
@@ -1031,7 +1207,7 @@ function editorApi() {
     doubts: () => [],
     answer: () => {},
     pieceAt: tm => S.pieces?.find(p => p.s <= tm && tm <= p.e) || null,
-    // a tap on a piece's language: it switches between kept and cut
+    // a tap on a piece's label: it switches between kept and cut
     flip: i => { decide([[{ piece: i }, !keptPiece(i)]]); changed(); },
     splits: () => S.ops.filter(o => o.split != null).map(o => o.split),
     edit: op => { S.ops.push(op); changed(); },
@@ -1061,10 +1237,11 @@ function cut() {
   return { segs, total: segs.reduce((a, g) => a + g.frames / S.fps, 0) };
 }
 
-/** The cut is ready: the languages of the pieces, the kept one, and the edges placed on them
- *  (placeCut; not the transcript). Until then the review waits behind the analysis pop-up and the
- *  export step waits instead of failing. */
-const ready = () => !!(S.cal && S.cutReady);
+/** The cut is ready: the voice confirmed (placeWho), or on the language path the languages of the
+ *  pieces, the kept one, and the edges placed on them (placeCut; not the transcript). Until then
+ *  the review can't be reached, or waits behind the analysis pop-up, and the export step waits
+ *  instead of failing. */
+const ready = () => (S.mode === 'person' ? !!S.cutReady : !!(S.mode === 'lang' && S.cal && S.cutReady));
 
 /** While the video is made the transcript waits (on a phone for the memory, elsewhere for the
  *  speed), then goes on from the window it had reached. */
@@ -1077,7 +1254,7 @@ function holdWords() {
 function resumeWords() {
   if (!S.asrHeld || busy) return;
   S.asrHeld = false;
-  if (S.cutReady && S.wordsLang === S.keep) transcribe(true);
+  if (S.mode === 'lang' && S.cutReady && S.wordsLang === S.keep) transcribe(true);
 }
 
 // ------------------------------------------------------------------------------- 04 export
@@ -1094,9 +1271,16 @@ const ratioName = (W, H) => { const f = FORMATS.find(x => x.w && Math.abs(x.w / 
  *  is not made bigger, so both can be its own size). */
 const resOpts = () => [1080, 720].map(r => ({ r, ...outSize(r) })).filter((o, i, a) => a.findIndex(x => x.W === o.W && x.H === o.H) === i);
 
-/** What a video is made from: the cut's stretches, the language, the size and the voice option. A
- *  video made from anything else is not the cut as it is now, and is never offered. */
-const sigOf = c => { const { W, H } = outSize(S.res); return JSON.stringify([S.file?.name, S.file?.size, S.keep, W, H, S.voice, c.segs.map(g => [g.s, g.e, g.frames, g.qa, g.qb])]); };
+/** What a video is made from: the cut's stretches, the way it was cut (the language, or who is
+ *  who), the size and the voice option. A video made from anything else is not the cut as it is
+ *  now, and is never offered. */
+const sigOf = c => {
+  const { W, H } = outSize(S.res), how = S.mode === 'person' ? `who:${S.roles?.main}` : S.keep;
+  return JSON.stringify([S.file?.name, S.file?.size, how, W, H, S.voice, c.segs.map(g => [g.s, g.e, g.frames, g.qa, g.qb])]);
+};
+/** The downloaded file's name: the video's own, with what was cut out of it (or the kept
+ *  language) after it. */
+const outName = () => `${S.file.name.replace(/\.[^.]+$/, '')}_${S.mode === 'person' ? t('who.file') : S.keep.toUpperCase()}.mp4`;
 const sigNow = () => (ready() && S.src ? sigOf(cut()) : null);
 
 /** The video made before goes: its address, its file in the site's storage and its player. */
@@ -1123,11 +1307,11 @@ function renderSummary() {
   $('#make').hidden = true;
   if (wait) { $('#summary').replaceChildren(); return; }
   const c = cut();
-  // nothing kept (no speech in that language): say so, instead of a video of nothing
-  if (!c.segs.length) { $('#summary').replaceChildren(el('span', {}, t('err.empty'))); return; }
+  // nothing kept (no speech in that language, everything cut): say so, instead of a video of nothing
+  if (!c.segs.length) { $('#summary').replaceChildren(el('span', {}, t(S.mode === 'person' ? 'err.emptyWho' : 'err.empty'))); return; }
   $('#summary').replaceChildren(
     el('span', {}, el('b', {}, t('summary', { a: mmss(S.src.duration), b: mmss(c.total) }))),
-    el('span', {}, t('lang.' + S.keep)),
+    el('span', {}, S.mode === 'person' ? t('who.summary') : t('lang.' + S.keep)),
     el('span', {}, `${now.W}×${now.H}`));
   // after a video that failed, it is made again only when asked (or when the cut changes)
   $('#make').hidden = busy || !!S.out || S.failed !== sigOf(c);
@@ -1212,7 +1396,7 @@ async function make() {
     tidyOutputs(name);
     making(1);
     const url = URL.createObjectURL(r.blob);
-    S.out = { sig: s, url, name, file: `${S.file.name.replace(/\.[^.]+$/, '')}_${S.keep.toUpperCase()}.mp4` };
+    S.out = { sig: s, url, name, file: outName() };
     S.failed = null;
     $('#outVideo').src = url;
     $('#dl').href = url;
@@ -1253,6 +1437,11 @@ function wire() {
   document.addEventListener('pointerdown', e => { if (popRec && !e.target.closest('#pop, .doubt')) closePop(); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && popRec) closePop(); });
   addEventListener('resize', () => { if (popRec) placePop(popRec.el); });
+  // who's who: the samples (played in the tap itself), yes and swap
+  $('#whoMain').addEventListener('click', () => playSample('main'));
+  $('#whoInterp').addEventListener('click', () => playSample('interp'));
+  $('#whoYes').addEventListener('click', () => confirmWho(false));
+  $('#whoSwap').addEventListener('click', () => confirmWho(true));
   $('#voice').addEventListener('change', e => setOpt({ voice: e.target.checked }));
   $('#make').addEventListener('click', make);
   $('#again').addEventListener('click', () => { leaving = true; location.reload(); });
@@ -1263,10 +1452,19 @@ function wire() {
   $('.brand').addEventListener('click', e => { if (S.file) { e.preventDefault(); go(0); } });
 }
 
-// the word review shows the text, with its own title, above the editor
-if (WORDS) { $('#live').hidden = false; $('#reviewQ').dataset.t = 'textQ'; }
+// the analysis pop-up: over who's who while the voices are found ('who'), and on the language path
+// over the review until its cut is ready ('cut')
+const waiting = () => (S.step === 1 && S.file && !S.mode ? 'who'
+  : S.step === 2 && S.mode === 'lang' && S.keep && !ready() ? 'cut' : null);
+const finished = kind => (kind === 'who' ? !!S.mode : ready());
 progress = createProgress({
-  S, t: (k, o) => t(k, o), phone: PHONE, mb: () => MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'], ready, back, done: readyNow,
+  S, t: (k, o) => t(k, o), phone: PHONE, mb: () => MB[PHONE ? 'phone' : S.f16 ? 'webgpu' : 'wasm'], waiting, finished, back,
+  // once it has gone: the step's question takes the focus
+  done: kind => {
+    readyNow();
+    const h = kind === 'who' ? (S.mode === 'lang' ? $('#q1 h2') : $('#whoQ')) : $('#reviewQ');
+    h?.focus({ preventScroll: true });
+  },
   error: () => ($('#error').hidden ? '' : $('#error').firstChild?.textContent || $('#error').textContent),
 });
 wire();
@@ -1278,11 +1476,9 @@ S.audioKept = self.caches?.delete(AUDIO_COPY).catch(() => {}) || null; // and th
 // the speech model is bigger on WebGPU, which is only used when the GPU has fp16
 if (!PHONE) navigator.gpu?.requestAdapter().then(a => { S.f16 = !!a?.features.has('shader-f16'); applyTexts(); }).catch(() => {});
 if (!supported()) fail(Object.assign(new Error('browser'), { code: 'browser' }));
-else {
-  // start the downloads now: the model (once per browser) and ffmpeg are ready sooner that way
-  send({ type: 'load', device: DEVICE, size: SIZE }).catch(e => console.warn('speech', e));
-  ffmpegLoad().catch(e => console.warn('ffmpeg', e));
-}
+// start ffmpeg's download now: it is ready sooner that way. The speech model is not: only the
+// language fallback needs it, and its jobs load it themselves
+else ffmpegLoad().catch(e => console.warn('ffmpeg', e));
 // the finished video pauses too once it is scrolled out of sight
 { const v = $('#outVideo'); pauseHidden([v], () => { if (!v.paused) v.pause(); }); }
 window.__te = S; window.__blocks = () => (S.cutReady && S.pieces ? blocksNow() : []); // for tests

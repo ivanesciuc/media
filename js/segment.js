@@ -1,6 +1,7 @@
-// Speech segmentation: finds speech regions by energy, then splits them at short dips
-// (breaths, hand-offs between speaker and interpreter) so each piece can be given a language.
-// Pure functions: no DOM, used both in the browser worker and in Node tests.
+// Speech segmentation: finds speech regions by energy and by Silero VAD (a small speech detector
+// that also hears quiet speech: a preacher who drops his voice, a line said away from the mic), then
+// splits them at short dips (breaths, hand-offs between speaker and interpreter) so each piece can
+// be given a voice. Pure functions: no DOM, used both in the browser worker and in Node tests.
 
 export const SR = 16000;
 const HOP = 160;            // 10 ms frames
@@ -102,4 +103,45 @@ export function splitPieces(db, regions, opt = {}) {
     for (let k = 0; k < edges.length - 1; k++) out.push({ s: edges[k], e: edges[k + 1], cutBefore: k > 0 });
   }
   return out;
+}
+
+/** Silero VAD's speech probabilities (one every VAD.HOP s) as speech regions [{s, e}] in seconds:
+ *  on at VAD.ON, off under VAD.OFF, short pauses closed, very short stretches dropped. */
+export const VAD = {
+  HOP: 0.032,   // one probability every 512 samples at 16 kHz
+  ON: 0.5,      // speech starts when the probability reaches this ...
+  OFF: 0.35,    // ... and ends when it falls under this
+  MINLEN: 0.25, // shortest region kept (s)
+  MINGAP: 0.2,  // a pause shorter than this joins two regions (s)
+  PAD: 0.06,    // each region is widened this much on both sides (s)
+};
+export function vadRegions(probs, duration) {
+  const R = [];
+  let s = -1;
+  for (let k = 0; k <= probs.length; k++) {
+    const x = k < probs.length ? probs[k] : 0;
+    if (s < 0 && x >= VAD.ON) s = k;
+    else if (s >= 0 && x < VAD.OFF) { R.push([s * VAD.HOP, k * VAD.HOP]); s = -1; }
+  }
+  const M = [];
+  for (const r of R) { if (M.length && r[0] - M.at(-1)[1] < VAD.MINGAP) M.at(-1)[1] = r[1]; else M.push([...r]); }
+  return M.filter(([a, b]) => b - a >= VAD.MINLEN).map(([a, b]) => ({ s: Math.max(0, a - VAD.PAD), e: Math.min(duration, b + VAD.PAD) }));
+}
+
+/** The quiet speech: the parts of Silero's regions (vadRegions) outside every energy region, of
+ *  `minLen` seconds or more. They become pieces of their own (`quiet`), beside the energy's pieces,
+ *  which stay as they were. */
+export function quietParts(energy, vad, minLen = 0.25) {
+  const out = [];
+  for (const r of vad) {
+    let parts = [[r.s, r.e]];
+    for (const g of energy) parts = parts.flatMap(([a, b]) => (g.e <= a || g.s >= b) ? [[a, b]] : [[a, Math.min(b, g.s)], [Math.max(a, g.e), b]].filter(([x, y]) => y > x));
+    for (const [a, b] of parts) if (b - a >= minLen) out.push({ s: a, e: b, quiet: true });
+  }
+  return out;
+}
+
+/** The pieces of the energy's regions (splitPieces) and the quiet ones (quietParts), in order. */
+export function allPieces(db, energy, vad) {
+  return [...splitPieces(db, energy), ...(vad ? quietParts(energy, vad) : [])].sort((x, y) => x.s - y.s);
 }

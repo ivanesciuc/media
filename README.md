@@ -1,9 +1,11 @@
 # Media
 
-**Hey Media Team, qual language quieres?** Media is a tool for the church's media
-team: a free web page that takes an interpreted sermon (speaker and interpreter taking turns
-in Portuguese, English or Spanish), keeps only the language you choose, cleans up the voice and
-hands back the MP4. It only cuts: no captions, no colour grade.
+**Hey Media Team, who se queda no vídeo?** Media is a tool for the church's media team: a free
+web page that takes a sermon with an interpreter (the preacher and the interpreter taking turns,
+in Portuguese, English or Spanish), takes the interpreter's voice out, keeps everything the
+preacher says (in any language, even when they switch languages in the middle), cleans up the
+voice and hands back the MP4. It cuts by person, not by language: when the voices can't be told
+apart, it falls back to keeping one language. It only cuts: no captions, no colour grade.
 
 Live: https://ivanesciuc.github.io/media/ (GitHub Pages serves this repo's `main` branch as it
 is, so a push to `main` is a release).
@@ -15,33 +17,50 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 
 Four steps. A bar at the bottom of the screen has *Back*, the step you are on and *Continue* (on
 the last step, *Download MP4*); the rail at the top takes you to any step you have been to; and
-the browser's own back and forward buttons move between the steps (and between the two language
-questions) instead of leaving the page. Going back changes nothing: the cut, the edits and the
+the browser's own back and forward buttons move between the steps (and, on the language fallback,
+between its two questions) instead of leaving the page. Going back changes nothing: the cut, the edits and the
 video made are all still there. With a video loaded, a computer's browser asks before the page is
 closed or reloaded.
 
-1. **Video**: pick or drop a file. The speech model and ffmpeg start downloading as soon as the
-   page opens, and the audio is read as soon as the file is in.
-2. **Languages**: two questions. *Which languages are spoken in this video?* (any of PT, EN, ES:
-   the language of each piece is only looked for among these), then *Qual language te gustarías
-   to keep?*, with how much of the audio each one has. With one language there is nothing to cut.
-   The analysis goes on from here (`js/progress.js`): until it is done the review step waits
-   behind a pop-up with a bar in one segment per stage (reading the audio, getting the speech
-   model ready if it isn't yet, finding the voices, telling the languages apart, placing the
-   cuts), each as wide as its usual share of the time, and how ready the whole is. A stage that
-   only reports when it ends creeps forward with the time it usually takes, so the bar keeps
-   moving, and nothing on it goes back. The page under it can't be scrolled or used; the pop-up
-   goes by itself when the cut is ready, and its *Back to the languages* leaves it running.
+1. **Video**: pick or drop a file. ffmpeg starts downloading as soon as the page opens, and the
+   analysis starts as soon as the file is in: nothing is asked before it.
+2. **Who's who** (*Quem é quem*): while Media reads the audio, finds where there is speech and
+   tells the voices apart, this step waits behind a pop-up (`js/progress.js`) with a bar in one
+   segment per stage (reading the audio, finding the speech, telling the voices apart, ready),
+   each as wide as its usual share of the time, and how ready the whole is. A stage that only
+   reports when it ends creeps forward with the time it usually takes, so the bar keeps moving,
+   and nothing on it goes back. The page under it can't be scrolled or used; the pop-up goes by
+   itself when the voices are found, and its *Back* (*Voltar*) leaves the analysis running.
+
+   Then one question: *Is this the preacher's voice?* (*Esta é a voz do pregador?*), with a play
+   button for a few seconds of that voice and, under it, a smaller one for the voice Media takes
+   for the interpreter. *Yes, continue* (*Sim, continuar*) keeps that guess; *No, swap* (*Não,
+   trocar*) swaps the two voices; both go straight on to the review, with the cut already placed.
+   When Media isn't sure which voice is which, the card says so and asks you to listen to both
+   first. Coming back to this step shows the choice made, which can be swapped again (the
+   review's edits then start over, since they were made on the other cut). The samples play
+   from the audio already read (no download, no video seek), one at a time, starting on the tap;
+   a second tap stops it.
+
+   **When the voices can't be told apart** (they sound too much alike, or the voice job failed),
+   the step says so (*Não deu para separar as vozes deste vídeo…*) and falls back to the cut by
+   language, as Media worked before: *Which languages are spoken in this video?* (any of PT, EN,
+   ES: the language of each piece is only looked for among these), then *Qual language te
+   gustarías to keep?*, with how much of the audio each one has (with one language there is
+   nothing to cut). Then the review waits behind the same pop-up while Whisper finds the language
+   of each piece (getting the speech model ready, telling the languages apart, placing the
+   cuts). Only this path downloads the speech model.
 3. **Review**: the cut on a timeline of the whole video, like an editing app's. Above it the
    original plays, and it darkens wherever the cut leaves the picture out, so an edge that cuts
    into a word, or a stretch of the other language left in, shows up while you listen. The
    timeline has a fixed playhead in the middle; swipe it (or drag with a mouse) to scrub, tap to
    jump, pinch or use − and + to zoom. Each stretch that stays is green with a grip at each end:
    drag a grip to make the stretch longer or shorter, and it plays the moment around the new
-   edge. The waveform, the language of each piece and the words Whisper heard are drawn on the
-   timeline. Anything can be kept or cut:
-   - tap a piece's language (the label under the waveform) and that piece switches between kept
-     and cut;
+   edge. The waveform and the label of each piece are drawn on the timeline: who speaks in it
+   (*Pregador*, *Intérprete*, *Outra voz* for a third voice, *?* where no voice is clear; their
+   initials where the piece is too short for the name) or, on the language fallback, its language
+   and the words Whisper heard. Anything can be kept or cut:
+   - tap a piece's label (under the waveform) and that piece switches between kept and cut;
    - the part under the playhead is outlined, from the nearest edge on each side; *Manter esta
      parte* / *Cortar esta parte* keeps or cuts all of it, and ✂ *Dividir* splits it at the
      playhead first, so that only one side changes (split twice to pick out a stretch);
@@ -50,7 +69,7 @@ closed or reloaded.
    Below, the **preview of the final video** plays only the stretches that stay, one after the
    other, so you can scroll down, watch, go back up and adjust until it is right. The MP4 is
    made from the same cut. The preview only joins the stretches, as the MP4 does, with nothing
-   added: its sound comes from a 24 kHz copy of the audio (made with Whisper's, 2.9 MB a minute)
+   added: its sound comes from a 24 kHz copy of the audio (made with the analysis's, 2.9 MB a minute)
    played through Web Audio, each stretch scheduled to start on the sample where the one before
    ends, with 5 ms fades so the joins don't click. So nothing is heard twice, stretched or late,
    however slowly the phone seeks (the earlier preview, which played the video's own sound, did
@@ -149,13 +168,15 @@ closed or reloaded.
 
    The full word review that came before (every doubtful word, with Whisper's other reading and a
    field to type the right one) is kept for when the words matter again: add `?review=words` to
-   the address, and see [docs/word-review.md](docs/word-review.md).
+   the address (the language fallback only), and see [docs/word-review.md](docs/word-review.md).
 4. **Done**: the MP4 (H.264 + AAC), in the shape it was recorded in: the whole picture, nothing
    cropped or added (the video goes on to an editing app, where the shape can change). 1080p or
    720p is the source's own size with its short side at most 1080 or 720 (a 1080×1920 video gives
    1080×1920 or 720×1280; a smaller one is not made bigger), and the file is
-   `<name>_<LANGUAGE>.mp4`. The video is made by itself when the step opens, and made again
-   whenever what it was made from changes (the cut, the language, the size, the voice option): a
+   `<name>_sem-interprete.mp4` (`_no-interpreter` with the page in English, `_sin-interprete` in
+   Spanish; `<name>_<LANGUAGE>.mp4` on the language fallback). The video is made by itself when
+   the step opens, and made again whenever what it was made from changes (the cut, who is who or
+   the language, the size, the voice option): a
    video that isn't the cut as it is now is never offered, so going back to fix an edge and coming
    here again downloads the fixed one. The audio is cut with short fades so the joins
    don't click, lightly cleaned up (rumble filter, a gentle EQ and noise gate; can be turned off)
@@ -194,10 +215,12 @@ follow it. This works with or without the service worker, which also checks ever
 server before it is used (a 304 when it hasn't changed). Pages of an earlier release asked for
 their files under `v/<release>/`; the service worker still maps those to the real files.
 
-The first visit downloads the speech model and ffmpeg (about 7 MB compressed); the browser keeps
-them, so later visits start at once. On computers the model is Whisper small (about 250 MB; 320 MB
-on WebGPU). Phones get Whisper base (about 80 MB): it puts about twice as many pieces in the wrong
-language and marks more words red, but small does not fit in a phone's memory.
+The first visit downloads ffmpeg (about 7 MB compressed) and what the cut by person needs: about
+8 MB (WeSpeaker's voice model, 6.7 MB, Silero VAD, 1.2 MB, and Transformers.js). The browser keeps
+them, so later visits start at once. The speech model is downloaded only on the language fallback,
+when the voices can't be told apart: on computers Whisper small (about 250 MB; 320 MB on WebGPU);
+phones get Whisper base (about 80 MB), which puts about twice as many pieces in the wrong language
+and marks more words red, but small does not fit in a phone's memory.
 
 **Phones.** A browser tab on an iPhone gets about 2 GB before iOS closes it, so on phones and
 tablets the page:
@@ -263,6 +286,7 @@ The page itself is drawn in the kit's `sage_forest` palette
   [transformers.js](https://github.com/huggingface/transformers.js) (Apache-2.0) and
   [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) (MIT, its wasm vendored in
   `vendor/ort/`), ONNX models by `onnx-community` on Hugging Face.
+- Speech detection: [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
 - Voices: [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34 trained on VoxCeleb
   (`wespeaker-voxceleb-resnet34-LM`, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)),
   converted to ONNX by `onnx-community`.

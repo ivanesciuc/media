@@ -1,7 +1,8 @@
-// Speech worker: holds the 16 kHz audio and the Whisper model, and answers the page's requests:
-// split the audio into pieces, who speaks when (voices.js: a piece where the voice changes is split
-// there, and each voice's reach across the hand-offs is traced), the language of each piece, and
-// the transcript of the kept language. The transcript goes out window by window: the words, and for
+// Speech worker: holds the 16 kHz audio and the models, and answers the page's requests: split the
+// audio into pieces (the energy curve and Silero VAD, segment.js), who speaks when (voices.js: a
+// piece where the voice changes is split there, and each voice's reach across the hand-offs is
+// traced), and, only in the language fallback (the voices can't be told apart), the language of each
+// piece and the transcript of the kept language, with Whisper. The transcript goes out window by window: the words, and for
 // the word review (?review=words) which of them Whisper was unsure about and other spellings for
 // those. Nothing here waits for the user.
 // On phones the page closes this worker now and then and starts a new one (the memory ONNX Runtime
@@ -13,17 +14,22 @@
 // This worker's own files load with the release of the page that started it (?v=<release>), like
 // the page's (see index.html), so a worker never runs with files kept from an earlier release.
 const V = new URL(import.meta.url).search;
-const { speechRegions, splitPieces } = await import('./segment.js' + V);
-const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives, loadVoice, voicePrint } = await import('./asr-core.js' + V);
+const { speechRegions, vadRegions, allPieces } = await import('./segment.js' + V);
+const { loadWhisper, lidPieces, packWindows, transcribeWindow, scoreWords, alternatives, loadVoice, voicePrints, loadVad, vadProbs } = await import('./asr-core.js' + V);
 const { weakGroups } = await import('./analyze.js' + V);
 const { findVoices } = await import('./voices.js' + V);
 const TF = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2';
 
 // Transformers.js, downloaded when the model is first needed: a download that fails (a phone's
 // connection) is tried twice more, and a last failure is answered as an error, not a dead worker.
-let T = null, threads = 0;
-async function transformers() {
-  if (T) return T;
+let T = null, Tload = null, threads = 0;
+// one download, also when two requests need it at once (the speech detector and a model)
+function transformers() {
+  if (T) return Promise.resolve(T);
+  Tload ??= fetchTransformers().finally(() => { Tload = null; });
+  return Tload;
+}
+async function fetchTransformers() {
   for (let i = 0; ; i++) {
     try {
       const res = await fetch(TF);
@@ -44,6 +50,8 @@ async function transformers() {
 }
 
 let audio = null, seg = null, W = null, loading = null;
+// voice prints made together (see voicePrints, asr-core.js)
+const PRINT_BATCH = 1;
 const cancelled = new Set();
 const post = (type, data = {}) => self.postMessage({ type, ...data });
 const Cancel = id => Object.assign(new Error('cancelled'), { cancelled: id });
@@ -106,9 +114,16 @@ async function handle(m) {
     } else if (m.type === 'audio') {
       audio = m.audio;
       const r = speechRegions(audio);
-      const pieces = splitPieces(r.db, r.regions);
+      // the quiet speech the energy curve misses, from Silero (1.2 MB, about 0.1 s a minute here);
+      // if it can't load, the energy's pieces are enough to go on
+      let vad = null;
+      try {
+        const TT = await transformers(), VM = await loadVad(TT);
+        try { vad = vadRegions(await vadProbs(TT, VM, audio), audio.length / 16000); } finally { try { await VM.dispose(); } catch (e) { /* gone with the worker anyway */ } }
+      } catch (e) { console.warn('speech detector left out:', e?.message || e); }
+      const pieces = allPieces(r.db, r.regions, vad);
       seg = { db: r.db, pieces };
-      post('pieces', { pieces, db: r.db, duration: audio.length / 16000 });
+      post('pieces', { pieces, db: r.db, duration: audio.length / 16000, vad: !!vad });
     } else if (m.type === 'lid') {
       await ensureModel(m.device, m.size);
       const t0 = performance.now();
@@ -122,11 +137,7 @@ async function handle(m) {
       const t0 = performance.now();
       const VM = await loadVoice(await transformers());
       try {
-        const printer = async spans => {
-          const out = [];
-          for (const [s, e] of spans) { check(m.id); out.push(await voicePrint(VM, audio, s, e)); }
-          return out;
-        };
+        const printer = async spans => { check(m.id); return voicePrints(VM, audio, spans, () => check(m.id), PRINT_BATCH); };
         const vo = await findVoices(seg.pieces, printer, f => post('progress', { stage: 'voice', f }));
         check(m.id);
         if (vo) seg = { ...seg, pieces: vo.pieces };
