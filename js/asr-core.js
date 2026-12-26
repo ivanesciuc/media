@@ -360,20 +360,28 @@ export async function voicePrints(V, audio, spans, check, batch = 16) {
 // ---------------------------------------------------------------- speech detection
 
 // Silero VAD (Silero Team, MIT), the 1.2 MB model that takes the whole audio in one call (frames of
-// 512 samples with 64 of context, an LSTM over them), from this site's models/silero-vad. It finds
-// the speech the energy curve misses: quiet lines, a voice away from the mic (segment.js).
-export const VAD_MODEL = 'silero-vad';
+// 512 samples with 64 of context, an LSTM over them), from this site's models/ folder. It finds the
+// speech the energy curve misses: quiet lines, a voice away from the mic (segment.js). Transformers.js
+// keeps the file in the browser's cache under its address and never asks for it again: a new model
+// goes in a folder of a new name.
+export const VAD_MODEL = 'silero-vad-6.3';
 
-export async function loadVad(T, device = 'wasm', base = new URL('../models/', import.meta.url).href) {
-  const was = { local: T.env.allowLocalModels, path: T.env.localModelPath };
-  T.env.allowLocalModels = true;
-  T.env.localModelPath = base;
-  try {
-    return await T.AutoModel.from_pretrained(VAD_MODEL, { config: { model_type: 'custom' }, dtype: 'fp32', device, local_files_only: true });
-  } finally {
-    T.env.allowLocalModels = was.local;
-    T.env.localModelPath = was.path;
-  }
+// (one load at a time: each points Transformers.js at this site's folder while it loads)
+let vadLoad = Promise.resolve();
+export function loadVad(T, device = 'wasm', base = new URL('../models/', import.meta.url).href) {
+  const run = vadLoad.then(async () => {
+    const was = { local: T.env.allowLocalModels, path: T.env.localModelPath };
+    T.env.allowLocalModels = true;
+    T.env.localModelPath = base;
+    try {
+      return await T.AutoModel.from_pretrained(VAD_MODEL, { config: { model_type: 'custom' }, dtype: 'fp32', device, local_files_only: true });
+    } finally {
+      T.env.allowLocalModels = was.local;
+      T.env.localModelPath = was.path;
+    }
+  });
+  vadLoad = run.catch(() => {});
+  return run;
 }
 
 /** Silero's speech probability for every 512 samples (32 ms) of the 16 kHz audio, 60 s per call,

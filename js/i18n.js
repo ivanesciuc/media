@@ -7,11 +7,11 @@ export const STR = {
     steps: ['Vídeo', 'Quem é quem', 'Revisão', 'Pronto'],
     stepsLang: ['Vídeo', 'Idiomas', 'Revisão', 'Pronto'], // the language fallback
     h1: ['Hey Media Team,', 'who se queda no vídeo?'], // the same playful mix in every language
-    lead: 'Envie a pregação com intérprete. A gente tira a voz do intérprete, mantém tudo o que o pregador diz (mesmo quando ele troca de língua), limpa a voz e devolve o vídeo pronto.',
+    lead: 'Envie a pregação com intérprete. A gente tira a voz do intérprete, mantém o pregador em qualquer língua e devolve o vídeo pronto.',
     pick: 'Escolher vídeo',
     drop: 'ou arraste o arquivo aqui',
     notes: ['Roda no seu navegador', 'Nada é enviado', 'Grátis'],
-    modeHint: 'Na primeira vez, o navegador baixa o modelo que reconhece as vozes (cerca de 8 MB) e o guarda para as próximas. Só se as vozes não se separarem ele baixa também o modelo de fala ({mb} MB), para cortar pelo idioma.',
+    modeHint: 'Na primeira vez, o navegador baixa o que precisa para reconhecer as vozes (cerca de 15 MB) e guarda para as próximas. Só quando não dá para separar as vozes ele baixa também o modelo de fala ({mb} MB), para cortar por idioma.',
     spokenQ: 'Quais línguas estão sendo faladas neste vídeo?',
     spokenHint: 'Marque todas. O Whisper vai ouvir só essas línguas.',
     keepQ: 'Qual language te gustarías to keep?', // the same playful mix in every language
@@ -41,11 +41,13 @@ export const STR = {
     who: {
       q: 'Esta é a voz do pregador?',
       hint: 'Ouça e confirme. A voz do pregador fica no vídeo, em qualquer língua; a do intérprete sai.',
-      main: 'Ouvir esta voz', interp: 'Voz do intérprete', at: 'em {t}',
+      main: 'Ouvir esta voz', interp: 'Ouvir o intérprete', at: 'em {t}',
       yes: 'Sim, continuar', swap: 'Não, trocar',
       unsure: 'Não temos certeza. Ouça as duas vozes antes de continuar.',
       chosen: 'Você já confirmou: esta é a voz que fica.',
       fallback: 'Não deu para separar as vozes deste vídeo. Diga quais línguas ele tem e qual fica.',
+      fallbackErr: 'Não conseguimos analisar as vozes agora (a conexão pode ter caído). Diga quais línguas o vídeo tem e qual fica, ou recarregue a página para tentar de novo.',
+      edits: 'Trocar agora desfaz as edições da revisão.',
       tag: { main: 'Pregador', interp: 'Intérprete', other: 'Outra voz', none: '?' },
       tagS: { main: 'P', interp: 'I', other: '+', none: '?' }, // when the full name doesn't fit
       summary: 'Sem o intérprete',
@@ -99,7 +101,7 @@ export const STR = {
     err: {
       codec: 'Este navegador não consegue ler o vídeo ({c}). Tente o Chrome, o Edge ou o Safari atualizados, ou exporte o vídeo em H.264.',
       novideo: 'Não achamos vídeo neste arquivo.',
-      emptyWho: 'Não sobrou nada do vídeo: todos os trechos estão marcados para cortar. Volte à Revisão para marcar o que fica, ou a Quem é quem para trocar as vozes.',
+      emptyWho: 'Não sobrou nada do vídeo: todos os trechos estão marcados para cortar. Volte à Revisão para marcar o que fica, ou ao passo Quem é quem para trocar as vozes.',
       noaudio: 'Este vídeo não tem áudio.',
       empty: 'Não sobrou nada do vídeo para cortar: não ouvimos fala neste idioma. Volte à Revisão para conferir o idioma ou marcar o trecho que fica.',
       worker: 'A análise de voz parou neste aparelho. Pode ter faltado memória (comum no celular com vídeos longos) ou caído a conexão: recarregue a página e tente de novo, ou use um computador com Chrome ou Edge.',
@@ -120,11 +122,11 @@ export const STR = {
     steps: ['Video', 'Who\'s who', 'Review', 'Done'],
     stepsLang: ['Video', 'Languages', 'Review', 'Done'], // the language fallback
     h1: ['Hey Media Team,', 'who se queda no vídeo?'], // the same playful mix in every language
-    lead: 'Upload a sermon with an interpreter. We take out the interpreter\'s voice, keep everything the preacher says (even when they switch languages), clean up the voice and hand the video back.',
+    lead: 'Upload a sermon with an interpreter. We take out the interpreter, keep the preacher in any language and hand the video back.',
     pick: 'Choose video',
     drop: 'or drop the file here',
     notes: ['Runs in your browser', 'Nothing is uploaded', 'Free'],
-    modeHint: 'The first time, your browser downloads the voice model (about 8 MB) and keeps it for next time. Only if the voices can\'t be told apart does it also download the speech model ({mb} MB), to cut by language.',
+    modeHint: 'The first time, your browser downloads what it needs to tell the voices apart (about 15 MB) and keeps it for next time. Only when the voices can\'t be told apart does it also download the speech model ({mb} MB), to cut by language.',
     spokenQ: 'Which languages are spoken in this video?',
     spokenHint: 'Tick all of them. Whisper will only listen for these.',
     keepQ: 'Qual language te gustarías to keep?', // the same playful mix in every language
@@ -154,11 +156,13 @@ export const STR = {
     who: {
       q: 'Is this the preacher\'s voice?',
       hint: 'Listen and confirm. The preacher\'s voice stays in the video, in any language; the interpreter\'s goes.',
-      main: 'Play this voice', interp: 'The interpreter\'s voice', at: 'at {t}',
+      main: 'Play this voice', interp: 'Play the interpreter', at: 'at {t}',
       yes: 'Yes, continue', swap: 'No, swap',
       unsure: 'We\'re not sure. Listen to both voices before you continue.',
       chosen: 'Confirmed: this is the voice that stays.',
       fallback: 'We couldn\'t tell the voices in this video apart. Say which languages it has and which one stays.',
+      fallbackErr: 'We couldn\'t analyse the voices just now (the connection may have dropped). Say which languages the video has and which one stays, or reload the page to try again.',
+      edits: 'Swapping now undoes your review edits.',
       tag: { main: 'Preacher', interp: 'Interpreter', other: 'Other voice', none: '?' },
       tagS: { main: 'P', interp: 'I', other: '+', none: '?' },
       summary: 'Without the interpreter',
@@ -233,11 +237,11 @@ export const STR = {
     steps: ['Video', 'Quién es quién', 'Revisión', 'Listo'],
     stepsLang: ['Video', 'Idiomas', 'Revisión', 'Listo'], // the language fallback
     h1: ['Hey Media Team,', 'who se queda no vídeo?'], // the same playful mix in every language
-    lead: 'Sube la prédica con intérprete. Quitamos la voz del intérprete, dejamos todo lo que dice el predicador (incluso cuando cambia de idioma), limpiamos la voz y te devolvemos el video listo.',
+    lead: 'Sube la prédica con intérprete. Quitamos la voz del intérprete, dejamos al predicador en cualquier idioma y te devolvemos el video listo.',
     pick: 'Elegir video',
     drop: 'o arrastra el archivo aquí',
     notes: ['Funciona en tu navegador', 'No se sube nada', 'Gratis'],
-    modeHint: 'La primera vez, el navegador descarga el modelo de voces (unos 8 MB) y lo guarda para la próxima. Solo si no se pueden separar las voces descarga también el modelo de habla ({mb} MB), para cortar por idioma.',
+    modeHint: 'La primera vez, el navegador descarga lo que necesita para distinguir las voces (unos 15 MB) y lo guarda para la próxima. Solo cuando no se pueden separar las voces descarga también el modelo de habla ({mb} MB), para cortar por idioma.',
     spokenQ: '¿Qué idiomas se hablan en este video?',
     spokenHint: 'Marca todos. Whisper solo va a escuchar esos idiomas.',
     keepQ: 'Qual language te gustarías to keep?', // the same playful mix in every language
@@ -267,11 +271,13 @@ export const STR = {
     who: {
       q: '¿Es esta la voz del predicador?',
       hint: 'Escucha y confirma. La voz del predicador se queda en el video, en cualquier idioma; la del intérprete sale.',
-      main: 'Escuchar esta voz', interp: 'Voz del intérprete', at: 'en {t}',
+      main: 'Escuchar esta voz', interp: 'Escuchar al intérprete', at: 'en {t}',
       yes: 'Sí, continuar', swap: 'No, cambiar',
       unsure: 'No estamos seguros. Escucha las dos voces antes de continuar.',
       chosen: 'Confirmado: esta es la voz que se queda.',
       fallback: 'No pudimos separar las voces de este video. Di qué idiomas tiene y cuál se queda.',
+      fallbackErr: 'No pudimos analizar las voces ahora (puede que se haya caído la conexión). Di qué idiomas tiene el video y cuál se queda, o recarga la página para intentarlo de nuevo.',
+      edits: 'Cambiar ahora deshace tus ediciones de la revisión.',
       tag: { main: 'Predicador', interp: 'Intérprete', other: 'Otra voz', none: '?' },
       tagS: { main: 'P', interp: 'I', other: '+', none: '?' },
       summary: 'Sin el intérprete',
@@ -325,7 +331,7 @@ export const STR = {
     err: {
       codec: 'Este navegador no puede leer el video ({c}). Prueba Chrome, Edge o Safari actualizados, o exporta el video en H.264.',
       novideo: 'No encontramos video en este archivo.',
-      emptyWho: 'No queda nada del video: todos los tramos están marcados para cortar. Vuelve a la Revisión para marcar lo que se queda, o a Quién es quién para cambiar las voces.',
+      emptyWho: 'No queda nada del video: todos los tramos están marcados para cortar. Vuelve a la Revisión para marcar lo que se queda, o al paso Quién es quién para cambiar las voces.',
       noaudio: 'Este video no tiene audio.',
       empty: 'No queda nada del video para cortar: no se oyó habla en este idioma. Vuelve a la Revisión para revisar el idioma o marcar la parte que se queda.',
       worker: 'El análisis de voz se detuvo en este dispositivo. Puede haber faltado memoria (común en el celular con videos largos) o caído la conexión: recarga la página y vuelve a intentarlo, o usa una computadora con Chrome o Edge.',

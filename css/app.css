@@ -232,15 +232,24 @@ main { position: relative; flex: 1; padding-top: clamp(28px, 4vw, 48px); padding
 .who-play.sub .wp-t small { font-size: 12.5px; }
 .who-play.sub.on { border-color: var(--moss); }
 .who-note { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--clayBg); border: 1px solid var(--clayLine); color: var(--clayD); font: 500 15.5px/1.4 var(--sans); }
-.who-note::before { content: '!'; flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--clay); color: #fff; font: 700 13px/1 var(--sans); }
+.who-note::before { content: '!'; content: '!' / ''; flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--clay); color: #fff; font: 700 13px/1 var(--sans); }
 .who-chosen { display: flex; gap: 8px; align-items: center; margin: 2px 0 0; font: 500 14.5px/1.35 var(--sans); color: var(--moss); }
 .who-chosen::before { content: ''; flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--c-mint)
   url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12.5l4 4 8-9' fill='none' stroke='%2301533F' stroke-width='2.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 13px no-repeat; }
 .who-acts { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; }
 @media (max-width: 520px) { .who-acts .btn { flex: 1 1 100%; } }
+/* a small phone (iPhone SE): the card, both samples and the two answers above the bar */
+@media (max-width: 700px) {
+  #who .big-h { font-size: clamp(32px, 9.6vw, 44px); margin-bottom: 12px; }
+  #who .lede { font-size: 17px; line-height: 1.45; }
+  .who-card { margin-top: 18px; gap: 10px; }
+  .who-play { min-height: 72px; padding-block: 10px; }
+  .who-play .wp-ic { width: 46px; height: 46px; }
+}
 /* the language fallback: why its questions are asked */
+.fallback:focus { outline: none; }
 .fallback { display: flex; gap: 10px; align-items: flex-start; max-width: 62ch; margin: 0 0 20px; padding: 12px 16px; border-radius: 12px; background: var(--clayBg); border: 1px solid var(--clayLine); color: var(--clayD); font: 500 15.5px/1.4 var(--sans); }
-.fallback::before { content: '!'; flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--clay); color: #fff; font: 700 13px/1 var(--sans); }
+.fallback::before { content: '!'; content: '!' / ''; flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; margin-top: 1px; background: var(--clay); color: #fff; font: 700 13px/1 var(--sans); }
 
 /* ---------------------------------------------------------------- 03 live text */
 /* the transcript reads like a page: Literata, one paragraph per kept stretch, its time in the margin */
@@ -429,7 +438,7 @@ html.locked, html.locked body { overflow: hidden; overscroll-behavior: none; }
   /* on a phone the rail is one segment per step, with its name small under it */
   .rail { margin-top: 14px; gap: 4px; }
   .rail li { border-top-width: 4px; border-radius: 2px; }
-  .rail button { padding: 7px 0 4px; font-size: 12.5px; min-height: 32px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rail button { padding: 7px 0 4px; font-size: 12.5px; line-height: 1.15; min-height: 32px; white-space: normal; overflow-wrap: anywhere; }
   .rail button b { display: none; }
   .rail button span { text-underline-offset: 3px; }
   .hero { border-radius: 18px; }

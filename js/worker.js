@@ -88,16 +88,18 @@ function ensureModel(want = 'auto', size = 'small') {
 }
 
 // one request at a time, in order (the model must not load twice)
-let chain = Promise.resolve();
+let chain = Promise.resolve(), audioJob = Promise.resolve();
 self.onmessage = ({ data: m }) => {
-  // splitting the audio needs no model, so it doesn't wait behind the model download;
+  // splitting the audio doesn't wait behind a model download (the language fallback's Whisper), but
+  // one video's audio waits for the one before it (they share the speech detector), and every other
+  // job waits for the audio it works on;
   // a cancel must reach the job that is running now
-  if (m.type === 'audio') { handle(m); return; }
+  if (m.type === 'audio') { audioJob = audioJob.then(() => handle(m)); return; }
   if (m.type === 'cancel') { cancelled.add(m.id); return; }
   // the audio of the worker before this one, so its requests can go on here
   if (m.type === 'restore') { audio = m.audio; seg = m.seg; return; }
   if (m.type === 'threads') { threads = m.n; if (T) T.env.backends.onnx.wasm.numThreads = m.n; return; }
-  chain = chain.then(() => handle(m));
+  chain = chain.then(() => audioJob).then(() => handle(m));
 };
 
 async function handle(m) {
@@ -112,18 +114,25 @@ async function handle(m) {
       audio = null;
       self.postMessage({ type: 'given', audio: a, seg }, a ? [a.buffer] : []);
     } else if (m.type === 'audio') {
-      audio = m.audio;
-      const r = speechRegions(audio);
-      // the quiet speech the energy curve misses, from Silero (1.2 MB, about 0.1 s a minute here);
-      // if it can't load, the energy's pieces are enough to go on
+      const a = audio = m.audio;
+      const r = speechRegions(a);
+      // the quiet speech the energy curve misses, from Silero (1.2 MB, about half a second a minute
+      // of audio); if it can't load, the energy's pieces are enough to go on
       let vad = null;
       try {
-        const TT = await transformers(), VM = await loadVad(TT);
-        try { vad = vadRegions(await vadProbs(TT, VM, audio), audio.length / 16000); } finally { try { await VM.dispose(); } catch (e) { /* gone with the worker anyway */ } }
-      } catch (e) { console.warn('speech detector left out:', e?.message || e); }
+        const TT = await transformers();
+        check(m.id);
+        const VM = await loadVad(TT);
+        try { vad = vadRegions(await vadProbs(TT, VM, a, f => { check(m.id); post('progress', { stage: 'speech', f }); }), a.length / 16000); }
+        finally { try { await VM.dispose(); } catch (e) { /* gone with the worker anyway */ } }
+      } catch (e) {
+        if (e?.cancelled != null) throw e;
+        console.warn('speech detector left out:', e?.message || e);
+      }
+      check(m.id);
       const pieces = allPieces(r.db, r.regions, vad);
       seg = { db: r.db, pieces };
-      post('pieces', { pieces, db: r.db, duration: audio.length / 16000, vad: !!vad });
+      post('pieces', { id: m.id, pieces, db: r.db, duration: a.length / 16000, vad: !!vad });
     } else if (m.type === 'lid') {
       await ensureModel(m.device, m.size);
       const t0 = performance.now();

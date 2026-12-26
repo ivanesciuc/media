@@ -51,7 +51,8 @@ export const V = {
   LGAP: 0.25,    // pieces with less than this between them are one stretch (s)
   LHOP: 0.2,     // a frame every this many seconds ...
   LWIN: 0.8,     // ... each a print this long, centred on it (s; shorter at a stretch's edges ...
-  LMIN: 0.4,     // ... but never shorter than this)
+  LMIN: 0.4,     // ... but never shorter than this; a stretch shorter than this is left as it is)
+  LMAXF: 1500,   // at most this many frames in all: a long sermon gets them further apart
   LTAU: 0.1,     // the cost of a change of voice from one frame to the next (in similarity)
   LPART: 0.4,    // a piece is split where the frames' voice changes, into parts of at least this (s)
   QUIET: 0.16,   // a quiet piece (heard by Silero only) is cut only when its print is nearer the
@@ -186,7 +187,11 @@ export async function findVoices(pieces, printer, onProgress) {
   }
   // where the voices mix, frame by frame (relabel); then the reach across each hand-off. The reach
   // only moves edges outwards: if tracing it fails, the rest still stands
-  const rl = await relabel(out, info, voices, printer, f => onProgress?.(0.55 + 0.3 * f));
+  // (if it fails, a phone short of memory, the voices found so far still stand)
+  let rl = { pieces: out, info };
+  try { rl = await relabel(out, info, voices, printer, f => onProgress?.(0.55 + 0.3 * f)); } catch (e) {
+    if (e?.cancelled != null) throw e;
+  }
   let reach = {};
   try { reach = await edgeReach(rl.pieces, rl.info, voices, printer, f => onProgress?.(0.85 + 0.15 * f)); } catch (e) {
     if (e?.cancelled != null) throw e;
@@ -207,19 +212,30 @@ export async function relabel(pieces, info, voices, printer, onProgress) {
   const C = voices.map(v => v.c), K = C.length;
   const runs = [];
   pieces.forEach((p, i) => { const l = runs.at(-1); if (l && p.s - l.e < V.LGAP) { l.e = Math.max(l.e, p.e); l.idx.push(i); } else runs.push({ s: p.s, e: p.e, idx: [i] }); });
+  const mixed = run => {
+    const vs = new Set(run.idx.map(i => info[i].v));
+    return K >= 2 && run.e - run.s >= V.LMIN && (vs.size > 1 || vs.has(-1));
+  };
+  // frames further apart on a long sermon, so that there are at most LMAXF in all
+  const total = runs.reduce((x, run) => x + (mixed(run) ? run.e - run.s : 0), 0), hop = Math.max(V.LHOP, total / V.LMAXF);
   const frames = [];
   for (let r = 0; r < runs.length; r++) {
-    const run = runs[r], vs = new Set(run.idx.map(i => info[i].v));
-    if (K < 2 || (vs.size < 2 && !vs.has(-1))) continue;
+    const run = runs[r];
+    if (!mixed(run)) continue;
     const ts = [];
-    for (let t = run.s + V.LHOP / 2; t < run.e; t += V.LHOP) ts.push(t);
+    for (let t = run.s + hop / 2; t < run.e; t += hop) ts.push(t);
+    if (!ts.length) continue;
+    // (each print is at least LMIN long: near a stretch's edge it reaches further in)
     const spans = ts.map(t => {
       let a = Math.max(run.s, t - V.LWIN / 2), b = Math.min(run.e, t + V.LWIN / 2);
       if (b - a < V.LMIN) { if (a === run.s) b = Math.min(run.e, a + V.LMIN); else a = Math.max(run.s, b - V.LMIN); }
       return [a, b];
     });
     const S = [];
-    for (let k = 0; k < spans.length; k += 16) for (const u of await printer(spans.slice(k, k + 16))) S.push(C.map(c => dot(u, c)));
+    for (let k = 0; k < spans.length; k += 16) {
+      for (const u of await printer(spans.slice(k, k + 16))) S.push(C.map(c => dot(u, c)));
+      onProgress?.((r + Math.min(1, (k + 16) / spans.length)) / runs.length);
+    }
     // the best path through the frames' voices
     const n = ts.length, back = [];
     let cur = S[0].slice();
@@ -511,19 +527,23 @@ export function findRoles(pieces, vo) {
  * and interp may have been swapped by the user).
  */
 export function personKeep(pieces, vo, roles) {
-  return pieces.map((p, i) => {
-    const x = vo.info[i];
-    if (!roles || !x) return true;
-    if (p.quiet) return !(x.sims && x.sims[roles.interp] - x.sims[roles.main] >= V.QUIET);
-    return x.v !== roles.interp;
-  });
+  return pieces.map((p, i) => !isInterp(p, vo.info[i], roles));
+}
+
+/** Whether the cut by person takes piece p (with its voice info x) for the interpreter's. */
+export function isInterp(p, x, roles) {
+  if (!roles || !x) return false;
+  if (p?.quiet) return !!(x.sims && x.sims[roles.interp] - x.sims[roles.main] >= V.QUIET);
+  return x.v === roles.interp;
 }
 
 /** A few seconds of voice k to play on the confirmation card: the middle of its longest clear
  *  piece, at most `len` seconds; null when the voice has none. */
 export function voiceSample(pieces, vo, k, len = 3) {
+  // the longest clear piece of that voice, one the energy found before a quiet one (too soft to hear)
   let best = null;
-  pieces.forEach((p, i) => { if (vo.info[i].v === k && (!best || p.e - p.s > best.e - best.s)) best = p; });
+  const better = (p, b) => !b || (!!b.quiet && !p.quiet) || (!!b.quiet === !!p.quiet && p.e - p.s > b.e - b.s);
+  pieces.forEach((p, i) => { if (vo.info[i]?.v === k && better(p, best)) best = p; });
   if (!best) return null;
   const m = (best.s + best.e) / 2, h = Math.min(len / 2, (best.e - best.s) / 2);
   return [m - h, m + h];

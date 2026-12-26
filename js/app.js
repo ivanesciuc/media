@@ -25,7 +25,7 @@
 import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
 import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, quietEdges, timeline, weakGroups } from './analyze.js';
-import { voiceLangs, findRoles, voiceSample, personKeep, V } from './voices.js';
+import { voiceLangs, findRoles, voiceSample, personKeep, isInterp, V } from './voices.js';
 import { createEditor, pauseHidden } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
 import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
@@ -275,6 +275,8 @@ function applyTexts() {
   if (S.step >= 1) renderStep1();
   if (S.step === 2) { renderLive(); editor?.show(); }
   if (S.step === 3) renderSummary();
+  // (the MP4's name is in the page's language: _sem-interprete, _no-interpreter, _sin-interprete)
+  if (S.out && S.mode === 'person') { S.out.file = outName(); $('#dl').download = S.out.file; }
   status(S.stKey, S.stF);
 }
 
@@ -481,12 +483,12 @@ async function onFile(file) {
   // nothing of the video before counts any more: its audio, its voices and who is who, its
   // languages, its cut, its transcript and its MP4 (one being made is stopped). The languages chosen
   // for it are offered again, to confirm for this one, if it falls back to them too
-  cancel(S.voJob); cancel(S.lidJob); cancel(S.tjob);
+  cancel(S.pieceJob); cancel(S.voJob); cancel(S.lidJob); cancel(S.tjob);
   job?.ac.abort();
   clearTimeout(keepT);
   stopSample();
   S.run = (S.run || 0) + 1; // a new count in the analysis pop-up
-  S.voP = null; S.vo = null; S.voices = null; S.voJob = null;
+  S.voP = null; S.vo = null; S.voices = null; S.voJob = null; S.pieceJob = null; S.voFail = false;
   S.mode = null; S.roles = null;
   S.pcm = null;
   S.lidJob = null; S.heard = false; S.prepared = false; S.pieces = null; S.cal = null; S.probs = null; S.lidLangs = null;
@@ -514,7 +516,8 @@ async function onFile(file) {
     el('span', {}, `${(file.size / 1048576).toFixed(0)} MB`));
   go(1);
   stayAwake('analysis', true);
-  analyze().catch(e => { status(null); fail(e, 'analyze'); });
+  // (a video replaced by another one meanwhile fails quietly: its jobs were let go)
+  analyze().catch(e => { if (S.file !== file || e?.code === 'cancelled') return; status(null); fail(e, 'analyze'); });
 }
 
 /** Everything that needs no answer from the user: the audio, split into pieces where there is
@@ -540,7 +543,9 @@ async function analyze() {
   const P = await retrying('analyze', async () => {
     const a = first || await keptAudio();
     first = null;
-    return ask({ type: 'audio', audio: a }, 'pieces', [a.buffer]);
+    // (each video's audio job has its own id, so a second video's answer is never the first one's)
+    const id = S.pieceJob = ++jobs;
+    return ask({ type: 'audio', id, audio: a }, 'pieces', [a.buffer]);
   }, () => S.file === file);
   if (S.file !== file) return;
   S.pieces = P.pieces;
@@ -653,16 +658,25 @@ function placeWho() {
  *  as they are and the video falls back to the cut by language (pickMode). */
 function voicesOnce() {
   S.voP ??= (async () => {
-    const file = S.file, id = S.voJob = ++jobs;
+    const file = S.file;
+    S.voJob = ++jobs;
     status('voice', 0);
     try {
       let r;
       for (let n = 1; ; n++) {
-        try { r = await ask({ type: 'voice', id }, 'voice'); break; } catch (e) {
-          // a worker that stopped is started again once; anything else, or a second failure, and the
-          // voices are left out
-          if (n > 1 || e?.code !== 'worker' || S.file !== file) throw e;
-          await sleep(1500);
+        try { r = await ask({ type: 'voice', id: S.voJob }, 'voice'); break; } catch (e) {
+          // a worker that stopped, a download that failed or memory that ran out: tried again in a
+          // new worker, up to three times in all, after a longer pause each time (on a phone the
+          // last on one thread, as in retrying); anything else, and the voices are left out
+          if (n >= 3 || !retryable(e) || S.file !== file) throw e;
+          console.warn(`voices: ${e.message}, try ${n + 1} of 3`);
+          status('retry');
+          if (PHONE && n >= 2) S.threads = 1;
+          try { await park(); } catch (x) { try { worker?.terminate(); } catch (y) { /* gone */ } worker = null; parked = { lost: true }; }
+          await sleep(1500 * n);
+          if (S.file !== file) throw e;
+          S.voJob = ++jobs;
+          status('voice', 0);
         }
       }
       if (S.file !== file || !r.vo) return;
@@ -671,6 +685,8 @@ function voicesOnce() {
       changed();
     } catch (e) {
       console.warn('voices left out:', e?.message || e);
+      // the fallback then says the voices couldn't be heard, not that they sound alike
+      if (S.file === file && e?.code !== 'cancelled') S.voFail = true;
       // after a worker that stopped, a pause before the next one starts: a phone needs a moment to
       // take back the memory of the ones before (as in retrying)
       if (e?.code === 'worker' && PHONE) await sleep(3000);
@@ -685,6 +701,7 @@ function voicesOnce() {
  *  still being found, behind the pop-up), or the language questions. */
 function renderStep1() {
   const lang = S.mode === 'lang';
+  $('#fallback').textContent = t(S.voFail ? 'who.fallbackErr' : 'who.fallback');
   $('#who').hidden = lang;
   if (lang) renderLangs();
   else { $('#q1').hidden = true; $('#q2').hidden = true; renderWho(); }
@@ -701,13 +718,14 @@ function renderWho() {
   for (const [which, id] of [['main', '#whoMain'], ['interp', '#whoInterp']]) {
     const b = $(id), span = sampleOf(which);
     b.disabled = !span || !S.pcm;
-    b.querySelector('small').textContent = span ? t('who.at', { t: mmss(span[0]).slice(0, 5) }) : '';
+    b.querySelector('small').textContent = span ? t('who.at', { t: mmss(span[0]).replace(/\.\d$/, '') }) : '';
     const on = sample?.which === which;
     b.classList.toggle('on', on);
     b.setAttribute('aria-pressed', String(on));
   }
-  $('#whoNote').hidden = !r || r.sure;
+  $('#whoNote').hidden = !r || r.sure || !!S.cutReady;
   $('#whoChosen').hidden = !(r && S.cutReady);
+  $('#whoChosen').textContent = t('who.chosen') + (S.cutReady && S.ops?.length ? ' ' + t('who.edits') : '');
   $('#whoYes').disabled = $('#whoSwap').disabled = !r;
 }
 
@@ -720,20 +738,36 @@ function confirmWho(swap) {
   if (swap || !S.cutReady) { S.langDec = {}; S.ops = []; placeWho(); }
   renderWho();
   go(2);
+  // (the card's buttons are hidden now: the review's question takes the focus)
+  $('#reviewQ')?.focus({ preventScroll: true });
 }
 
 // ---- the samples, played from the preview's copy of the sound (24 kHz, 16-bit) with Web Audio,
 // started in the tap itself (a phone lets sound start only from a tap). One at a time; a second
 // tap on the one playing stops it.
 let sample = null, sampleAC = null;
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function stopSample() {
   const p = sample;
   sample = null;
   if (p) {
     try { p.src.onended = null; p.src.stop(); } catch (e) { /* ended already */ }
     clearTimeout(p.timer);
+    // (the sound stops costing the phone anything until the next sample)
+    sampleAC?.suspend?.().catch(() => {});
   }
   if (S.step === 1 && S.mode !== 'lang') renderWho();
+}
+/** A 16-bit mono WAV of samples x at rate R: the samples' way out on an iPhone that has no Audio
+ *  Session API (before iOS 16.4), where Web Audio makes no sound with the ringer switch off but an
+ *  audio element does. */
+function wavOf(x, R) {
+  const b = new ArrayBuffer(44 + 2 * x.length), d = new DataView(b), w = (o, str) => { for (let i = 0; i < str.length; i++) d.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, 'RIFF'); d.setUint32(4, 36 + 2 * x.length, true); w(8, 'WAVE'); w(12, 'fmt '); d.setUint32(16, 16, true);
+  d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, R, true); d.setUint32(28, 2 * R, true);
+  d.setUint16(32, 2, true); d.setUint16(34, 16, true); w(36, 'data'); d.setUint32(40, 2 * x.length, true);
+  for (let k = 0; k < x.length; k++) d.setInt16(44 + 2 * k, Math.max(-32768, Math.min(32767, Math.round(x[k] * 32767))), true);
+  return new Blob([b], { type: 'audio/wav' });
 }
 function playSample(which) {
   const was = sample?.which;
@@ -742,15 +776,6 @@ function playSample(which) {
   const span = sampleOf(which), pcm = S.pcm;
   if (!span || !pcm?.data?.length) return;
   try {
-    if (!sampleAC) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      // plays with the ringer switch off, as a video does
-      try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* no Audio Session API */ }
-      sampleAC = new AC();
-    }
-    const ac = sampleAC;
-    if (ac.state !== 'running') ac.resume().catch(() => {});
     const R = pcm.rate, D = pcm.data, f0 = Math.max(0, Math.floor(span[0] * R)), f1 = Math.min(D.length, Math.ceil(span[1] * R));
     if (f1 - f0 < R * 0.2) return;
     // as loud as the other voice's sample (the interpreter's microphone is often quieter), faded
@@ -758,15 +783,32 @@ function playSample(which) {
     let peak = 1;
     for (let f = f0; f < f1; f++) { const a = Math.abs(D[f]); if (a > peak) peak = a; }
     const g = Math.min(4, 0.8 * 32768 / peak) / 32768, F = Math.round(0.02 * R), n = f1 - f0;
-    const buf = ac.createBuffer(1, n, R), x = buf.getChannelData(0);
-    for (let k = 0; k < n; k++) x[k] = D[f0 + k] * g * Math.min(1, k / F, (n - 1 - k) / F);
-    const src = ac.createBufferSource();
-    src.buffer = buf;
-    src.connect(ac.destination);
-    src.start();
+    const fill = x => { for (let k = 0; k < n; k++) x[k] = D[f0 + k] * g * Math.min(1, k / F, (n - 1 - k) / F); return x; };
+    let src;
+    if (IOS && !navigator.audioSession) {
+      const a = new Audio(URL.createObjectURL(wavOf(fill(new Float32Array(n)), R)));
+      a.play().catch(() => {});
+      src = { stop: () => { a.pause(); URL.revokeObjectURL(a.src); }, set onended(f) { a.onended = f; } };
+    } else {
+      if (!sampleAC) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        // plays with the ringer switch off, as a video does
+        try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* no Audio Session API */ }
+        sampleAC = new AC();
+      }
+      const ac = sampleAC;
+      if (ac.state !== 'running') ac.resume().catch(() => {});
+      const buf = ac.createBuffer(1, n, R);
+      fill(buf.getChannelData(0));
+      src = ac.createBufferSource();
+      src.buffer = buf;
+      src.connect(ac.destination);
+      src.start();
+    }
     const p = sample = { which, src, timer: 0 };
     // (onended, and a timer in case a browser doesn't say it ended)
-    const end = () => { if (sample === p) { sample = null; renderWho(); } };
+    const end = () => { if (sample === p) { sample = null; sampleAC?.suspend?.().catch(() => {}); renderWho(); } };
     src.onended = end;
     p.timer = setTimeout(end, (n / R) * 1000 + 400);
     const b = $(which === 'main' ? '#whoMain' : '#whoInterp');
@@ -1185,7 +1227,11 @@ function changed() {
 function editorApi() {
   const other = i => S.cal.items[i].lang !== S.keep ? S.cal.items[i].lang : (S.cal.langs.find(l => l !== S.keep) || S.cal.items[i].lang);
   // who speaks in piece i: the preacher, the interpreter, a third voice, or no clear voice
-  const who = i => { const v = S.vo?.info[i]?.v ?? -1; return v === S.roles.main ? 'main' : v === S.roles.interp ? 'interp' : v >= 0 ? 'other' : 'none'; };
+  const who = i => {
+    const x = S.vo?.info[i], v = x?.v ?? -1;
+    if (isInterp(S.pieces[i], x, S.roles)) return 'interp';
+    return v === S.roles.main ? 'main' : v >= 0 && v !== S.roles.interp ? 'other' : 'none';
+  };
   return {
     t: (k, o) => t(k, o),
     editable: () => !!(S.cutReady && S.pieces),
@@ -1462,7 +1508,7 @@ progress = createProgress({
   // once it has gone: the step's question takes the focus
   done: kind => {
     readyNow();
-    const h = kind === 'who' ? (S.mode === 'lang' ? $('#q1 h2') : $('#whoQ')) : $('#reviewQ');
+    const h = kind === 'who' ? (S.mode === 'lang' ? $('#fallback') : $('#whoQ')) : $('#reviewQ');
     h?.focus({ preventScroll: true });
   },
   error: () => ($('#error').hidden ? '' : $('#error').firstChild?.textContent || $('#error').textContent),

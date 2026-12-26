@@ -130,7 +130,7 @@
       </div>
     </div>
     <div id="q1" hidden>
-      <p class="fallback" data-t="who.fallback"></p>
+      <p class="fallback" id="fallback" tabindex="-1"></p>
       <h2 class="big-h" data-t="spokenQ"></h2>
       <p class="lede" data-t="spokenHint"></p>
       <div class="langs" id="spoken"></div>
@@ -224,7 +224,8 @@
   </div>
 </nav>
 
-<!-- the analysis, over the review step until it is done (js/progress.js) -->
+<!-- the analysis (js/progress.js): over who's who while the voices are found, and on the language
+     fallback over the review until its cut is ready -->
 <div class="pmodal" id="pmodal" hidden>
   <div class="pm-card" role="dialog" aria-modal="true" aria-labelledby="pmTitle" aria-describedby="pmLede" tabindex="-1">
     <h2 class="pm-title" id="pmTitle" data-t="pm.title"></h2>

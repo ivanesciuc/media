@@ -18,8 +18,9 @@ server, no account and no cost to the person using it or to whoever hosts the pa
 Four steps. A bar at the bottom of the screen has *Back*, the step you are on and *Continue* (on
 the last step, *Download MP4*); the rail at the top takes you to any step you have been to; and
 the browser's own back and forward buttons move between the steps (and, on the language fallback,
-between its two questions) instead of leaving the page. Going back changes nothing: the cut, the edits and the
-video made are all still there. With a video loaded, a computer's browser asks before the page is
+between its two questions) instead of leaving the page. Going back changes nothing: the cut, the
+edits and the video made are all still there (only swapping the two voices on *Who's who* starts
+the edits over, since they were made on the other cut). With a video loaded, a computer's browser asks before the page is
 closed or reloaded.
 
 1. **Video**: pick or drop a file. ffmpeg starts downloading as soon as the page opens, and the
@@ -195,13 +196,13 @@ closed or reloaded.
 |---|---|---|
 | `js/segment.js` | speech regions and short pieces from the audio energy, and the quiet speech Silero VAD hears beside them | worker |
 | `js/asr-core.js` | Whisper (transformers.js; small on computers, base on phones): language of each piece, the kept language's words with timings, how sure it was of each word (and, for the word review, its best other reading) | worker (WebGPU when it has fp16, else wasm; always wasm on phones) |
-| `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made; Silero VAD's speech probability every 32 ms (`models/silero-vad/`) | worker (wasm) |
+| `js/asr-core.js` (voices) | a WeSpeaker voice print of a stretch of audio (256 numbers), with a model of its own that is let go of once the prints are made; Silero VAD's speech probability every 32 ms (`models/silero-vad-6.3/`) | worker (wasm) |
 | `js/voices.js` | who speaks when: groups the prints into voices, splits a piece where the voice changes with no pause, hears the stretches where the voices mix again frame by frame, traces each voice's reach across the hand-offs, checks that the voices are real (`findVoices`, `relabel`, `edgeReach`, worker); who is the preacher and who the interpreter, from the rhythm of the turns (`findRoles`), and the pieces the cut by person keeps (`personKeep`, page); on the language fallback, names each voice's language (`voiceLangs`, page) | worker, page |
 | `js/analyze.js` | builds the cut and places its edges outwards so the kept voice's words stay whole (`buildBlocks`, `bridge`, `placeEdges`), fades out the other voice's short sounds at the edges (`quietEdges`), and, on the language fallback, calibrates the language scores on the video itself | page |
 | `js/editor.js` | the review step: the timeline (canvas), the grips, the darkened original and the preview of the result; the edits are kept as a list on top of the automatic cut (`applyEdits` in `js/analyze.js`) | page |
-| `js/ffmpeg.js` | ffmpeg.wasm: 16 kHz audio for Whisper; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
+| `js/ffmpeg.js` | ffmpeg.wasm: the 16 kHz audio the analysis reads; the final audio (cut with short fades, voice clean-up, two-pass loudnorm, AAC) | worker |
 | `js/formats.js`, `js/compositor.js` | the output size (the source's own shape) and the frame drawn at that size | page |
-| `js/progress.js` | the analysis pop-up over the review step: its stages, their progress, the page locked under it | page |
+| `js/progress.js` | the analysis pop-up (over *Who's who* while the voices are found; on the language fallback, over the review until its cut is ready): its stages, their progress, the page locked under it | page |
 | `js/render.js` | mediabunny: WebCodecs decode, H.264 encode and MP4 mux, streamed into a file in the site's private storage where the browser allows it (else built in memory) | page |
 | `js/app.js`, `js/i18n.js`, `css/app.css` | the page, in PT, EN and ES; the steps, the bar at the bottom and the browser's history | page |
 
@@ -236,12 +237,13 @@ tablets the page:
   window (ONNX Runtime's memory only grows while a worker lives; a restart costs a few seconds);
 - keeps a copy of the 16 kHz audio on disk (Cache Storage) while it works, so that a new speech
   worker can take over from one that stops;
-- tries a job again (the audio's pieces, a batch of the language step, a transcript window) when
-  its worker crashed, couldn't get its memory ("RangeError: Out of memory": iOS can take a moment
+- tries a job again (the audio's pieces, the voices, a batch of the language step, a transcript
+  window) when its worker crashed, couldn't get its memory ("RangeError: Out of memory": iOS can take a moment
   to take back the memory of the worker before) or lost a download: after a pause (1.5, 3, then
   4.5 s) a new worker tries, up to four times in all, the last two on one thread (slower, much less
   memory), before the error is shown (a transcript that fails is left out quietly: it only writes
-  the words on the timeline). A transcript window whose words had already come is not run again.
+  the words on the timeline; the voices are tried three times, and if they still fail the video
+  goes to the language fallback, which says the voices couldn't be analysed just now). A transcript window whose words had already come is not run again.
   The worker also tries the download of Transformers.js three times;
 - closes ffmpeg once the audio is read, and both ffmpeg and the speech worker before the video is
   encoded;

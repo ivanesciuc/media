@@ -42,8 +42,8 @@ export function plan(S, kind = 'cut', { phone = false, mb = 80 } = {}) {
   const model = kind === 'cut' && multi && !S.modelReady;
   const w = {
     audio: 2 + 0.06 * D,
-    speech: 1 + 0.02 * D,
-    voice: 2 + 0.15 * D,
+    speech: 1.5 + 0.02 * D,
+    voice: 2 + 0.3 * D,
     ready: 1,
     // a download at about 3 MB/s, or only the start-up of a model the browser has kept
     model: model ? ((S.dl ?? 0) < 1 ? mb / 3 : 5) : 0,
@@ -52,7 +52,7 @@ export function plan(S, kind = 'cut', { phone = false, mb = 80 } = {}) {
     cut: 1,
   };
   const ids = kind === 'who' ? ['audio', 'speech', 'voice', 'ready'] : [...(model ? ['model'] : []), ...(multi ? ['lid'] : []), 'cut'];
-  return { kind, key: runKey(S), ids, w, hi: {}, k: {}, shown: 0, dlAt: 0, speechAt: 0, vp: null, vpDone: false };
+  return { kind, key: runKey(S), ids, w, hi: {}, k: {}, shown: 0, dlAt: 0, speechAt: 0, voiceAt: 0, vp: null, vpDone: false };
 }
 
 /** What makes an analysis the same one: the video (S.run counts the videos loaded, the same file
@@ -76,7 +76,10 @@ export function measure(S, P, now, done = false) {
   else if (S.dl != null) { P.dlAt ||= now; f.model = 0.85 + 0.14 * creep((now - P.dlAt) / 5000) / 0.95; }
   else f.model = 0;
 
-  f.voice = P.vpDone || S.mode ? 1 : 0.97 * (k.voice || 0);
+  // (the voice model's download and start-up report nothing: the stage creeps meanwhile)
+  if (P.vpDone || S.mode) f.voice = 1;
+  else if (S.prepared) { P.voiceAt ||= now; f.voice = Math.max(0.97 * (k.voice || 0), 0.2 * creep((now - P.voiceAt) / (1000 * P.w.voice))); }
+  else f.voice = 0;
   f.ready = done ? 1 : 0;
   f.lid = S.cal ? 1 : 0.98 * (k.lid || 0);
 
