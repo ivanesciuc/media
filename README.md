@@ -172,7 +172,9 @@ closed or reloaded.
    voices at once, or one of them in another register (the 46 s sermon's English lines), never a
    third person, and kept as a voice they left the interpreter in (on the 94 s sermon, in the app,
    the line *This is what Joel is prophesying*) and once turned who is who around; their prints go
-   to the nearest voice. The speech is found by the energy of the sound and by Silero VAD (a 1.2 MB
+   to the nearest voice, but only by a wider margin than usual (else they are heard again with
+   what is around them), so a word of the preacher's caught with the interpreter's (on the 94 s
+   sermon, at 72 s) stays in. The speech is found by the energy of the sound and by Silero VAD (a 1.2 MB
    speech detector, about 0.1 s a minute), which hears the quiet lines the energy misses; a quiet
    line is cut only when its print is clearly the interpreter's, or, when only the interpreter's
    speech runs into it with no pause (the soft end of what they said), when its print is theirs as

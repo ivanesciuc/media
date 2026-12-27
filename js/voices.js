@@ -29,6 +29,8 @@ export const V = {
   THIRD: 0.1,    // a third group is a voice of its own only with this share of the speech; a smaller
                  // one is both voices at once, or one of them in another register (on the test
                  // sermons, never a third person): its segments go to the nearest voice
+  ODD: 0.16,     // a segment nearer such a small group than to either voice is clear only by this much
+                 // (else unclear, heard again): a word over the interpreter's mic stays rather than goes
   WIN: 0.8,      // each side's window when a change is placed
   CONTRAST: 0.7, // a change is kept when its two windows differ by this much (both margins together)
   PARTM: 0.15,   // ... and each part it makes, heard whole, is its voice by this much
@@ -142,7 +144,8 @@ export async function findVoices(pieces, printer, onProgress, opt = {}) {
   // a third voice needs a share of the speech (THIRD): a small group kept as a voice made the
   // interpreter's pieces near it unclear (so kept), and once turned who is who around
   const heard = voices.reduce((a, v) => a + v.dur, 0);
-  voices = voices.filter((v, k) => k < 2 || v.dur >= V.THIRD * heard);
+  const small = voices.filter((v, k) => k >= 2 && v.dur < V.THIRD * heard);
+  voices = voices.filter(v => !small.includes(v));
   // every segment to its nearest voice, then each voice's print again from all of its segments
   const near = P.map(u => best2(sims(u, voices)));
   voices = voices.map((v, k) => {
@@ -152,7 +155,9 @@ export async function findVoices(pieces, printer, onProgress, opt = {}) {
   });
   const lab = P.map(u => {
     const sc = sims(u, voices), { b1, s1, s2 } = best2(sc);
-    return { v: s1 - s2 >= V.CLEAR ? b1 : -1 };
+    // a segment nearer a small group than to either voice: clear only by a wider margin (ODD)
+    const odd = small.some(v => dot(u, v.c) > s1);
+    return { v: s1 - s2 >= (odd ? V.ODD : V.CLEAR) ? b1 : -1 };
   });
   const check = separation(P, lab.map(x => x.v), voices, segs.map((g, i) => dur(i)));
   // voices that aren't real (see separation) split nothing and decide nothing
