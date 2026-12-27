@@ -378,9 +378,7 @@ main { position: relative; flex: 1; padding-top: clamp(28px, 4vw, 48px); padding
 .pbar { height: 10px; border-radius: 99px; background: var(--sage); overflow: hidden; }
 .pbar i { display: block; height: 100%; width: 0; border-radius: 99px; background: linear-gradient(90deg, var(--emer), var(--c-jade)); transition: width .3s var(--ez); }
 .progress .small { font-variant-numeric: tabular-nums; }
-.result { margin-top: 30px; display: grid; gap: 22px; }
-@media (min-width: 820px) { .result { grid-template-columns: auto minmax(0, 1fr); gap: 32px; align-items: start; } }
-.result video { display: block; width: auto; height: auto; max-width: 100%; max-height: 72vh; background: var(--c-forest_ink); border-radius: 14px; box-shadow: var(--shadow); }
+.result { margin-top: 30px; }
 .actions { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; }
 .actions .dl-note { margin: 0; max-width: 40ch; }
 .error { background: var(--clayBg); border: 1px solid var(--clayLine); color: var(--clayD); border-radius: 12px; padding: 16px 20px; margin-top: 22px; font: 500 16px/1.5 var(--sans); }

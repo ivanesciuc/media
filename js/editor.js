@@ -117,7 +117,7 @@ const firstFrame = u => (u && !u.includes('#') ? u + '#t=0.001' : u);
  * between the bar at the top and the one at the bottom (it went on playing, unseen, under the other
  * video). The original's boxes are its picture and its timeline: it plays on while either is seen.
  */
-export function pauseHidden(boxes, pause) {
+function pauseHidden(boxes, pause) {
   if (typeof IntersectionObserver === 'undefined') return;
   const seen = new Map(boxes.map(b => [b, true]));
   const io = new IntersectionObserver(es => {

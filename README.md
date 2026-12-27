@@ -96,8 +96,8 @@ closed or reloaded.
    running when its clock stands still, and stops it as 'interrupted' for a call or Siri): if the
    clock still stands still a quarter of a second later it is woken once more, and after 1.5 s the
    preview plays the video's own sound instead. A video scrolled out of sight (less than a
-   third of it left on screen) pauses: the preview, the finished MP4, and the original above once
-   both its picture and its timeline are out of sight.
+   third of it left on screen) pauses: the preview, and the original above once both its picture and
+   its timeline are out of sight.
 
    Both players read where the video is from the frames it shows (`requestVideoFrameCallback`)
    and only seek once a video has a frame. Safari on iPhone, asked to seek before that, can leave

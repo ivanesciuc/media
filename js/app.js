@@ -28,7 +28,7 @@ import { pickLang, makeT } from './i18n.js';
 import { FORMATS, outputSize } from './formats.js';
 import { calibrate, bridge, buildBlocks, placeEdges, applyEdits, quietEdges, timeline, weakGroups } from './analyze.js';
 import { voiceLangs, findRoles, voiceSample, personKeep, isInterp, V } from './voices.js';
-import { createEditor, pauseHidden } from './editor.js';
+import { createEditor } from './editor.js';
 import { ffmpegLoad, ffmpegFree, audio16k, masterAudio, previewAudio } from './ffmpeg.js';
 import { energies, loudness, undoVoice } from './level.js';
 import { openVideo, render, outFps, canEncode, tidyOutputs, dropOutput } from './render.js';
@@ -1376,13 +1376,11 @@ const sigOf = c => {
 const outName = () => `${S.file.name.replace(/\.[^.]+$/, '')}_${S.mode === 'person' ? t('who.file') : S.keep.toUpperCase()}.mp4`;
 const sigNow = () => (ready() && S.src ? sigOf(cut()) : null);
 
-/** The video made before goes: its address, its file in the site's storage and its player. */
+/** The video made before goes: its address and its file in the site's storage. */
 function dropOut() {
   if (!S.out) return;
   const o = S.out;
   S.out = null;
-  const v = $('#outVideo');
-  v.pause(); v.removeAttribute('src'); v.load();
   $('#dl').removeAttribute('href');
   $('#result').hidden = true;
   $('#dlNote').hidden = true;
@@ -1506,7 +1504,6 @@ async function make() {
     const url = URL.createObjectURL(r.blob);
     S.out = { sig: s, url, name, file: outName() };
     S.failed = null;
-    $('#outVideo').src = url;
     $('#dl').href = url;
     $('#dl').download = S.out.file;
     $('#result').hidden = false;
@@ -1590,6 +1587,4 @@ if (!supported()) fail(Object.assign(new Error('browser'), { code: 'browser' }))
 // start ffmpeg's download now: it is ready sooner that way. The speech model is not: only the
 // language fallback needs it, and its jobs load it themselves
 else ffmpegLoad().catch(e => console.warn('ffmpeg', e));
-// the finished video pauses too once it is scrolled out of sight
-{ const v = $('#outVideo'); pauseHidden([v], () => { if (!v.paused) v.pause(); }); }
 window.__te = S; window.__blocks = () => (S.cutReady && S.pieces ? blocksNow() : []); // for tests
